@@ -1036,18 +1036,23 @@ async def _export_review_items(run: dict[str, Any], user_id: str, fmt: str) -> R
     report: dict[str, Any] = {"kind": run["kind"], "labels": run["labels"]}
     if not _is_results(run):
         backend = get_backend()
-        try:
+
+        def _read() -> dict[str, Any]:
+            # Package file reads: kept off the event loop (security review N5).
             offset: int | None = 0
             while offset is not None:
                 page = backend.review_items(job_id, offset=offset, limit=50)
-                items += [i.model_dump(mode="json") for i in page.items]
+                items.extend(i.model_dump(mode="json") for i in page.items)
                 offset = page.next_offset
             for it in items:
                 details[it["ref"]] = backend.review_item(job_id, it["ref"]).model_dump(mode="json")
                 if it["kind"] == "row":
                     it["superseding_ref"] = (details[it["ref"]].get("row") or {}).get(
                         "superseding_ref")
-            report = backend.load_report(job_id)
+            return backend.load_report(job_id)
+
+        try:
+            report = await run_in_threadpool(_read)
         except JobError as exc:
             raise await _finished_or_409(backend, job_id, exc) from None
     suggestions = await run_in_threadpool(current_suggestions, items) if items else {}
