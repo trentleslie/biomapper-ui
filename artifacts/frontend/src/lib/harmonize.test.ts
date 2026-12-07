@@ -249,6 +249,9 @@ describe("items and exports", () => {
     expect(tableApplies("links", "harmonize_many")).toBe(false);
     expect(tableApplies("review", "harmonize_many")).toBe(true);
     expect(tableApplies("links", "harmonize_results")).toBe(true);
+    expect(tableApplies("review_items", "harmonize_cohorts")).toBe(true);
+    expect(tableApplies("review_items", "harmonize_many")).toBe(true);
+    expect(tableApplies("review_items", "harmonize_results")).toBe(false);
   });
 
   it("offers only header columns the server can address: no blank names, and a repeated name once (its last column)", () => {

@@ -696,7 +696,7 @@ export function kindCounts(counts: [string, number][]): string | null {
 // Exports
 // ---------------------------------------------------------------------------
 
-export const EXPORT_TABLES = ["links", "groups", "review", "unresolved"] as const;
+export const EXPORT_TABLES = ["links", "groups", "review", "unresolved", "review_items"] as const;
 export type ExportTable = (typeof EXPORT_TABLES)[number] | "eitl_pairs";
 export const EXPORT_FORMATS = ["csv", "tsv", "json"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
@@ -760,6 +760,7 @@ export function eitlPairs(text: string): EitlPair[] | null {
 export function tableApplies(table: ExportTable, kind: string | undefined | null): boolean {
   if (table === "groups") return kind === "harmonize_many";
   if (table === "links") return kind !== "harmonize_many";
+  if (table === "review_items") return kind !== "harmonize_results";
   return true;
 }
 

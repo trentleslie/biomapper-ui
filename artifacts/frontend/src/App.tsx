@@ -17,6 +17,7 @@ import HarmonizePage from "@/pages/harmonize";
 
 import NotFound from "@/pages/not-found";
 import { EnvProvider } from "@/contexts/env-context";
+import { ProviderKeyProvider } from "@/contexts/provider-key-context";
 import { AppShell, AdaptiveShell } from "@/components/AppShell";
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
@@ -240,9 +241,12 @@ function App() {
 
   return (
     <EnvProvider>
-      <WouterRouter base={basePath}>
-        {bypassAuth ? <DevBypassApp /> : <AppWithClerk />}
-      </WouterRouter>
+      {/* The review assistant's provider keys: memory only, gone on reload (never browser storage). */}
+      <ProviderKeyProvider>
+        <WouterRouter base={basePath}>
+          {bypassAuth ? <DevBypassApp /> : <AppWithClerk />}
+        </WouterRouter>
+      </ProviderKeyProvider>
     </EnvProvider>
   );
 }
