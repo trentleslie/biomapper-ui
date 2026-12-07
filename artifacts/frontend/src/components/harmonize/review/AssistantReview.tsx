@@ -151,27 +151,32 @@ function KeyPanel() {
               </Button>
             </div>
           ) : (
-            <form
-              className="flex flex-wrap items-end gap-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                applyKey();
-              }}
-            >
+            // Not a <form> and no submit: a password field in a submitted form makes browsers offer
+            // to save the key (browser storage, must-not M1). Enter applies the key instead.
+            <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
                 <Label htmlFor="assistant-key-input">{has ? `New key for ${provider.label}` : `Key for ${provider.label}`}</Label>
                 <Input
                   id="assistant-key-input"
                   type="password"
-                  autoComplete="off"
+                  autoComplete="new-password"
+                  data-1p-ignore=""
+                  data-lpignore="true"
+                  data-form-type="other"
                   spellCheck={false}
                   className="w-80 max-w-full"
                   placeholder={provider.keyHint}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (draft.trim()) applyKey();
+                    }
+                  }}
                 />
               </div>
-              <Button type="submit" size="sm" disabled={!draft.trim()}>
+              <Button type="button" size="sm" disabled={!draft.trim()} onClick={applyKey}>
                 Use this key
               </Button>
               {has && (
@@ -180,7 +185,7 @@ function KeyPanel() {
                 </Button>
               )}
               {!has && <p className="w-full text-xs text-neutral-500" data-testid="key-state">No key is set for {provider.label}.</p>}
-            </form>
+            </div>
           )}
         </div>
       )}

@@ -72,7 +72,7 @@ async function startApp(): Promise<number> {
   return (appServer.address() as AddressInfo).port;
 }
 
-function send(port: number, method: string, path: string): Promise<number> {
+function send(port: number, method: string, path: string, key: string = CANARY): Promise<number> {
   const body = method === "GET" ? "" : JSON.stringify({ provider: "openai" });
   return new Promise((resolve, reject) => {
     const req = http.request(
@@ -83,7 +83,7 @@ function send(port: number, method: string, path: string): Promise<number> {
         method,
         headers: {
           authorization: "Bearer user_real",
-          "x-provider-key": CANARY,
+          "x-provider-key": key,
           ...(body ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) } : {}),
         },
       },
@@ -129,6 +129,17 @@ describe("provider key header", () => {
     await send(port, method, path);
     expect(seen).toHaveLength(1);
     expect(seen[0].headers).not.toHaveProperty("x-provider-key");
+  });
+
+  it("refuses an oversized or malformed key before the proxy", async () => {
+    const port = await startApp();
+    const route = "/api/harmonize/runs/abc123/assistant/runs";
+    expect(await send(port, "POST", route, "k".repeat(513))).toBe(400);
+    expect(await send(port, "POST", route, "sk-has space-inside")).toBe(400);
+    expect(await send(port, "POST", route, "sk-tab\there")).toBe(400);
+    expect(seen).toHaveLength(0);
+    expect(await send(port, "POST", route, "k".repeat(512))).toBe(200);
+    expect(seen).toHaveLength(1);
   });
 
   it("is never written to the Express logs", async () => {

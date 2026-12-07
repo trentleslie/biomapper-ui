@@ -7,7 +7,7 @@ Each line is an outcome a person can see in the browser, with the route or field
 Conventions:
 
 - Data: the invented example runs `review_small` (15 review items: 11 rows, 4 links) and `review_large` (59 items: 38 rows, 21 links), built by `POST /api/harmonize/example {"kind": "review_small" | "review_large"}` and found in the runs list.
-- Model: the scripted model (provider "Scripted model (test harness)"), offered only when the API runs with `BIOMAPPER_REVIEW_SCRIPTED_PLAN`. It never calls a provider, but it takes a key like a real provider does.
+- Model: the scripted model (provider "Scripted model (test harness)"), offered only when the API runs with `BIOMAPPER_REVIEW_SCRIPTED_PLAN` (and, where the environment looks like production, a Clerk secret or `NODE_ENV=production`, also `BIOMAPPER_REVIEW_HARNESS=1`; the API logs a warning at startup whenever the scripted provider is on). It never calls a provider, but it takes a key like a real provider does.
 - Keys: dummy strings only, never a real credential, and the whole walk stays offline. With the scripted provider a key starting `scripted-reject-` is rejected (the same fixed message and path as a real rejected key), a key starting `scripted-provider-error-` makes the run fail with a provider error after 3 items have a suggestion, and any other non-empty key works (for example `scripted-walker-key`).
 - Placeholder: the base ships a plain view (Review stage, "Assistant review" tab) that passes every line except the Branding ones, which it need not meet.
 

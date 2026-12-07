@@ -16,6 +16,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from fastapi.concurrency import run_in_threadpool
+
 from biomapper.mcp.judgments import NONE_CHOICE, SuggestionStore
 from biomapper.mcp.references import RefStore
 
@@ -76,7 +78,7 @@ def current_suggestions(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]
 
 async def suggestions_json(job_id: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The run's current suggestions with authorship, in the items' impact order."""
-    current = current_suggestions(items)
+    current = await run_in_threadpool(current_suggestions, items)
     authors = await database.list_assistant_suggestions(job_id)
     out = []
     for it in items:
@@ -172,7 +174,7 @@ async def build_decisions(run: dict[str, Any], items: list[dict[str, Any]],
         raise DecisionError(f"Not review items of this run: {', '.join(unknown[:5])}")
     settled = [d["ref"] for d in requested if d["status"] == "settled"]
     allowed = await _allowed_row_answers(run, items, settled)
-    current = current_suggestions([by_ref[d["ref"]] for d in requested])
+    current = await run_in_threadpool(current_suggestions, [by_ref[d["ref"]] for d in requested])
     rows = []
     for d in requested:
         ref, status, answer = d["ref"], d["status"], d.get("answer")

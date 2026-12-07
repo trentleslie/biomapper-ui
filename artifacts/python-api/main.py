@@ -33,6 +33,10 @@ logger.info("biomapper base_url: %s", _resolved_base_url or "default")
 
 @asynccontextmanager
 async def lifespan(app):
+    from services.assistant_providers import startup_warning
+
+    if (warning := startup_warning()) is not None:
+        logger.warning(warning)
     await database.initialize()
     await database.recover_stale_jobs()
     await database.recover_stale_benchmark_runs()

@@ -125,3 +125,27 @@ describe("source scan (M1, M7)", () => {
     expect(src).not.toMatch(/dangerouslySetInnerHTML|innerHTML/);
   });
 });
+
+describe("the placeholder key input never invites a password manager (security review N3)", () => {
+  const src = readFileSync(
+    path.join(import.meta.dirname, "..", "components", "harmonize", "review", "AssistantReview.tsx"),
+    "utf8",
+  ).replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const input = /<Input\s+id="assistant-key-input"[\s\S]*?\/>/.exec(src)?.[0] ?? "";
+
+  it("has the key input", () => {
+    expect(input).toContain('type="password"');
+  });
+
+  it("asks password managers not to save or fill it", () => {
+    expect(input).toContain('autoComplete="new-password"');
+    expect(input).toMatch(/data-1p-ignore/);
+    expect(input).toMatch(/data-lpignore="true"/);
+  });
+
+  it("sits in no form and nothing submits it", () => {
+    expect(src).not.toMatch(/<form\b/);
+    expect(src).not.toMatch(/type="submit"/);
+    expect(src).not.toMatch(/onSubmit/);
+  });
+});

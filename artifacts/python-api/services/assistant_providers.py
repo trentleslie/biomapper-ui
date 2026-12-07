@@ -72,9 +72,7 @@ SCRIPTED_PROVIDER_ERROR_PREFIX = "scripted-provider-error-"
 
 def scripted_key_mode(api_key: str | None) -> str:
     """``reject``, ``provider_error`` or ``ok`` for a scripted-provider key (never the key)."""
-    k = (api_key or "").strip()
-    if not k:
-        raise AssistantSetupError("An API key is required to run the assistant.")
+    k = check_key(api_key)
     if k.startswith(SCRIPTED_REJECT_PREFIX):
         return "reject"
     if k.startswith(SCRIPTED_PROVIDER_ERROR_PREFIX):
@@ -86,8 +84,36 @@ class AssistantSetupError(ValueError):
     """The request names no key, or an unknown provider or model. Written for the end user."""
 
 
+# Harness only: lets the scripted provider run in an environment that looks like production.
+HARNESS_FLAG_ENV = "BIOMAPPER_REVIEW_HARNESS"
+
+
+def looks_like_production() -> bool:
+    """The signals the deployment already carries: a Clerk secret (auth on) or NODE_ENV=production
+    (both in deploy/*/.env, which main.py loads)."""
+    return bool((os.environ.get("CLERK_SECRET_KEY") or "").strip()) or \
+        (os.environ.get("NODE_ENV") or "").strip().lower() == "production"
+
+
 def scripted_enabled() -> bool:
-    return bool((os.environ.get(SCRIPTED_PLAN_ENV) or "").strip())
+    """The scripted provider needs the plan variable, and in a production-looking environment
+    also ``BIOMAPPER_REVIEW_HARNESS=1``."""
+    if not (os.environ.get(SCRIPTED_PLAN_ENV) or "").strip():
+        return False
+    if looks_like_production():
+        return (os.environ.get(HARNESS_FLAG_ENV) or "").strip() == "1"
+    return True
+
+
+def startup_warning() -> str | None:
+    """A line for the startup log when the plan variable is set (enabled or refused)."""
+    if not (os.environ.get(SCRIPTED_PLAN_ENV) or "").strip():
+        return None
+    if scripted_enabled():
+        return ("The review assistant's SCRIPTED test provider is enabled "
+                f"({SCRIPTED_PLAN_ENV} is set). It must never be enabled in a real deployment.")
+    return (f"{SCRIPTED_PLAN_ENV} is set but ignored: this looks like production (Clerk secret or "
+            f"NODE_ENV=production) and {HARNESS_FLAG_ENV}=1 is not set.")
 
 
 def provider_table() -> dict[str, dict[str, Any]]:
@@ -120,50 +146,98 @@ def resolve(provider: str, model: str | None) -> tuple[str, str]:
     return provider, chosen
 
 
+ANTHROPIC_URL = "https://api.anthropic.com"
+OPENAI_URL = "https://api.openai.com/v1"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+MAX_KEY_CHARS = 512
+
+
+def check_key(api_key: str | None) -> str:
+    """The stripped key, or :class:`AssistantSetupError`: empty, longer than
+    :data:`MAX_KEY_CHARS`, or not printable ASCII without spaces (no provider issues such keys)."""
+    k = (api_key or "").strip()
+    if not k:
+        raise AssistantSetupError("An API key is required to run the assistant.")
+    if len(k) > MAX_KEY_CHARS or not all("!" <= ch <= "~" for ch in k):
+        raise AssistantSetupError("That does not look like an API key: a key is at most "
+                                  f"{MAX_KEY_CHARS} printable characters with no spaces.")
+    return k
+
+
+def _no_env_org(provider: Any) -> None:
+    """The OpenAI SDK reads OPENAI_ORG_ID / OPENAI_PROJECT_ID when they are not given, and sends
+    them as headers: clear both so a server variable never attaches to a researcher's request."""
+    client = provider.client
+    client.organization = None
+    client.project = None
+
+
 def build_model(provider: str, model: str, api_key: str | None, *,
                 _base_url: str | None = None) -> Model:
     """A Pydantic AI model for one request, holding ``api_key``. Never reads an env key (M2).
 
-    ``_base_url`` exists only so tests can aim a provider at a local stub; no route passes it.
+    Every base URL is explicit, so ``ANTHROPIC_BASE_URL`` / ``OPENAI_BASE_URL`` in the server
+    environment cannot redirect a researcher's key. ``_base_url`` exists only so tests can aim a
+    provider at a local stub; no route passes it.
     """
     if provider not in PROVIDERS:
         raise AssistantSetupError(f"Unknown provider '{provider}'.")
-    if not api_key or not api_key.strip():
-        raise AssistantSetupError("An API key is required to run the assistant.")
-    api_key = api_key.strip()
+    api_key = check_key(api_key)
     if provider == "anthropic":
         from pydantic_ai.models.anthropic import AnthropicModel
         from pydantic_ai.providers.anthropic import AnthropicProvider
-        return AnthropicModel(model, provider=AnthropicProvider(api_key=api_key, base_url=_base_url))
+        return AnthropicModel(model, provider=AnthropicProvider(
+            api_key=api_key, base_url=_base_url or ANTHROPIC_URL))
     if provider == "openrouter":
         from pydantic_ai.models.openrouter import OpenRouterModel
         from pydantic_ai.providers.openrouter import OpenRouterProvider
-        kw = {"base_url": _base_url} if _base_url else {}
-        return OpenRouterModel(model, provider=OpenRouterProvider(api_key=api_key, **kw))
+        prov = OpenRouterProvider(api_key=api_key, base_url=_base_url or OPENROUTER_URL,
+                                  app_url=None, app_title="BioMapper review assistant")
+        _no_env_org(prov)
+        return OpenRouterModel(model, provider=prov)
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
     if provider == "gemini":
         # Gemini through its OpenAI-compatible endpoint: the native client needs httpx>=0.28.1,
         # which biomapper 1.9.0 excludes.
-        return OpenAIChatModel(model, provider=OpenAIProvider(
-            api_key=api_key, base_url=_base_url or GEMINI_OPENAI_URL))
-    return OpenAIChatModel(model, provider=OpenAIProvider(api_key=api_key, base_url=_base_url))
+        prov = OpenAIProvider(api_key=api_key, base_url=_base_url or GEMINI_OPENAI_URL)
+    else:
+        prov = OpenAIProvider(api_key=api_key, base_url=_base_url or OPENAI_URL)
+    _no_env_org(prov)
+    return OpenAIChatModel(model, provider=prov)
 
 
 _KEYISH = re.compile(r"\b(sk-[A-Za-z0-9_\-]{6,}|AIza[A-Za-z0-9_\-]{6,}|sk-ant-[A-Za-z0-9_\-]{6,})")
 
 
 def scrub(text: str, key: str | None) -> str:
-    """Remove the key, any 6+ character piece of it, and anything shaped like a provider key."""
+    """Remove the key, any 6+ character piece of it, and anything shaped like a provider key.
+
+    Linear in ``len(text) + len(key)``: every 6-character window of the text that is also a
+    window of the key is marked, and each run of marked characters becomes ``[key]`` (a 6+
+    character piece of the key is exactly a run of overlapping key windows).
+    """
     out = text
     k = (key or "").strip()
     if k:
         out = out.replace(k, "[key]")
-        for n in range(len(k) - 1, 5, -1):
-            for i in range(0, len(k) - n + 1):
-                piece = k[i:i + n]
-                if piece in out:
-                    out = out.replace(piece, "[key]")
+        if len(k) >= 6 and len(out) >= 6:
+            grams = {k[i:i + 6] for i in range(len(k) - 5)}
+            marked = bytearray(len(out))
+            for i in range(len(out) - 5):
+                if out[i:i + 6] in grams:
+                    marked[i:i + 6] = b"\x01" * 6
+            if any(marked):
+                parts, i = [], 0
+                while i < len(out):
+                    if marked[i]:
+                        while i < len(out) and marked[i]:
+                            i += 1
+                        parts.append("[key]")
+                    else:
+                        parts.append(out[i])
+                        i += 1
+                out = "".join(parts)
     out = _KEYISH.sub("[key]", out)
     return re.sub(r"(\[key\])+", "[key]", out)
 

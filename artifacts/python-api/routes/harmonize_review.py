@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from biomapper.jobs import FINISHED_STATES, HarmonizeJobs, JobError
 from fastapi import APIRouter, Header, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
@@ -146,6 +147,11 @@ def _items(job_id: str) -> list[dict[str, Any]]:
     return out
 
 
+async def _review_items(job_id: str) -> list[dict[str, Any]]:
+    """Every review item with its superseding ref, read off the event loop (package file I/O)."""
+    return await run_in_threadpool(lambda: _with_superseding(job_id, _items(job_id)))
+
+
 def _with_superseding(job_id: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     backend = get_backend()
     for it in items:
@@ -182,9 +188,10 @@ async def start_assistant_run(
         provider, model = providers.resolve(body.provider, body.model)
     except providers.AssistantSetupError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    key = (x_provider_key or "").strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="An API key is required to run the assistant.")
+    try:
+        key = providers.check_key(x_provider_key)  # before any provider object exists (S2)
+    except providers.AssistantSetupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     user_id, run = await _review_run(job_id, x_clerk_user_id)
 
     def build_model() -> Any:
@@ -230,7 +237,7 @@ async def stop_assistant_run(job_id: str, assistant_run_id: str,
 async def get_candidates(job_id: str, ref: str,
                          x_clerk_user_id: str | None = Header(None)) -> dict[str, Any]:
     _user, run = await _review_run(job_id, x_clerk_user_id)
-    item = next((i for i in _items(job_id) if i["ref"] == ref), None)
+    item = next((i for i in await run_in_threadpool(_items, job_id) if i["ref"] == ref), None)
     if item is None:
         raise HTTPException(status_code=404, detail="No such review item in this run.")
     try:
@@ -245,7 +252,7 @@ async def list_suggestions(job_id: str,
     """Current suggestions, in impact order. A suggestion is a suggestion: never BioMapper's
     resolution and never the researcher's decision."""
     await _review_run(job_id, x_clerk_user_id)
-    items = _with_superseding(job_id, _items(job_id))
+    items = await _review_items(job_id)
     return {"jobId": job_id, "suggestions": scrub(await suggestions_json(job_id, items))}
 
 
@@ -268,7 +275,7 @@ async def list_decisions(job_id: str,
 
 async def _write(job_id: str, user_id: str, run: dict[str, Any],
                  requested: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    items = _with_superseding(job_id, _items(job_id))
+    items = await _review_items(job_id)
     try:
         rows = await build_decisions(run, items, requested, now_utc())
     except DecisionError as exc:
@@ -298,9 +305,10 @@ async def bulk_decisions(job_id: str, body: BulkDecisionRequest,
         if body.status != "settled" or body.answer:
             raise HTTPException(status_code=400, detail="useSuggestion goes with status settled "
                                                         "and no answer.")
-        items = _with_superseding(job_id, _items(job_id))
+        items = await _review_items(job_id)
         by_ref = {i["ref"]: i for i in items}
-        current = current_suggestions([by_ref[r] for r in refs if r in by_ref])
+        current = await run_in_threadpool(
+            current_suggestions, [by_ref[r] for r in refs if r in by_ref])
         requested = []
         for r in refs:
             if r in by_ref and r not in current:

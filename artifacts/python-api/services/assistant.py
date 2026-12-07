@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic_ai import Agent, RunContext
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ToolFailed, UsageLimitExceeded
 from pydantic_ai.mcp import CallToolFunc, MCPToolset
 from pydantic_ai.messages import ModelMessage, TextPart
 from pydantic_ai.models import Model
@@ -77,6 +77,10 @@ CONVERSATION_TTL_S = 30 * 60
 MAX_TURNS = 20
 # Model requests per run: a read, a candidates read and a suggestion per item, plus slack.
 STEP_CAP = 3 * MAX_ITEMS + 20
+# Tool calls per run (one model response can hold many): every listed item's three calls, the
+# list calls and a margin for refused ones.
+TOOL_CALL_CAP = 4 * MAX_ITEMS + 20
+MAX_CONVERSATIONS_PER_USER = 5
 WALL_CLOCK_S = float(os.environ.get("BIOMAPPER_ASSISTANT_TIMEOUT_S", "") or 15 * 60)
 KEEPALIVE_S = 15.0
 
@@ -275,13 +279,18 @@ def build_toolset(state: RunState, home: Path, folder: Path) -> Any:
             return refused(why)
         if name == "get_candidates" and args.get("n") is None:
             args = {**args, "n": STORED_CANDIDATES}
+        if name == "record_suggestion" and isinstance(args.get("rationale"), str):
+            # The rationale is stored by the package and streamed: never an absolute server path.
+            args = {**args, "rationale": scrub_paths(args["rationale"])}
         try:
             result = await call_tool(name, args)
         except Exception as exc:
+            # The package's error text can name absolute paths (choices.tsv, OSError): the model
+            # and the stream get the scrubbed text only, never the original exception.
             msg = scrub_paths(str(exc))[:500]
             state.emit("tool_call", {"tool": name, "refs": refs, "outcome": "failed",
                                      "message": msg})
-            raise
+            raise ToolFailed(message=msg) from None
         if isinstance(result, dict):
             result = {k: v for k, v in result.items() if k != "choices_path"}
         result = scrub_paths(result)
@@ -303,16 +312,18 @@ def build_toolset(state: RunState, home: Path, folder: Path) -> Any:
 async def _record_authorship(state: RunState, ref: str, args: dict[str, Any],
                              result: dict[str, Any]) -> None:
     recorded = now_utc()
-    await database.insert_assistant_suggestion(
+    # Shielded: a stop or a closed page must not separate a recorded suggestion from its
+    # authorship (the package already holds the suggestion at this point).
+    await asyncio.shield(database.insert_assistant_suggestion(
         suggestion_id=result["suggestion_id"], job_id=state.job_id, user_id=state.user_id,
         item_ref=ref, provider=state.provider, model=state.model,
-        assistant_run_id=state.assistant_run_id, created_at=recorded)
+        assistant_run_id=state.assistant_run_id, created_at=recorded))
     state.handled.add(ref)
     state.emit("suggestion", {
         "ref": ref, "suggestionId": result["suggestion_id"],
         "choice": str(result.get("choice") or args.get("choice") or ""),
         "choiceSource": str(result.get("choice_source") or ""),
-        "reason": str(args.get("rationale") or "")[:500],
+        "reason": scrub_paths(str(args.get("rationale") or ""))[:500],
         "provider": state.provider, "model": state.model, "recordedAt": recorded,
     })
     state.emit("progress", {"handled": len(state.handled), "listed": len(state.scope.listed)})
@@ -370,6 +381,10 @@ class Registry:
         for cid in [c for c, v in self.conversations.items() if v.expired()]:
             del self.conversations[cid]
         if conversation_id is None:
+            mine = sorted((c for c in self.conversations.values() if c.user_id == user_id),
+                          key=lambda c: c.last_used)
+            for old in mine[:max(0, len(mine) - MAX_CONVERSATIONS_PER_USER + 1)]:
+                del self.conversations[old.conversation_id]  # the least recently used go first
             conv = Conversation(conversation_id=f"conv-{uuid.uuid4().hex}", user_id=user_id,
                                 job_id=job_id)
             self.conversations[conv.conversation_id] = conv
@@ -422,8 +437,13 @@ async def start_run(*, run_row: dict[str, Any], user_id: str, req: StartRequest,
     """
     job_id = run_row["job_id"]
     model = build_model()
-    conv = registry.conversation(req.conversation_id, user_id, job_id)
+    # Reserve first: a request refused for a busy slot must not leave a conversation behind.
     active = registry.reserve(user_id, job_id)
+    try:
+        conv = registry.conversation(req.conversation_id, user_id, job_id)
+    except AssistantError:
+        registry.release(active)
+        raise
     try:
         home = harmonize_storage.jobs_home()
         from services.review_server import run_root
@@ -470,7 +490,8 @@ async def _run_task(active: ActiveRun, state: RunState, model: Model, api_key: s
         async with asyncio.timeout(WALL_CLOCK_S):
             async with agent:
                 async with agent.iter(prompt, message_history=list(conv.messages) or None,
-                                      usage_limits=UsageLimits(request_limit=STEP_CAP)) as run:
+                                      usage_limits=UsageLimits(request_limit=STEP_CAP,
+                                                                tool_calls_limit=TOOL_CALL_CAP)) as run:
                     async for node in run:
                         if Agent.is_call_tools_node(node):
                             for part in node.model_response.parts:

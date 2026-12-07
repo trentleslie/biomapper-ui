@@ -88,7 +88,8 @@ class StubProvider:
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])) or b"{}")
                 key = (self.headers.get("x-api-key")
                        or (self.headers.get("authorization") or "").removeprefix("Bearer "))
-                stub.seen.append({"path": self.path, "key": key, "body": body})
+                stub.seen.append({"path": self.path, "key": key, "body": body,
+                                  "headers": {k.lower(): v for k, v in self.headers.items()}})
                 if mode == "deny":
                     status, out = 401, {"error": {
                         "type": "authentication_error", "code": "invalid_api_key",
