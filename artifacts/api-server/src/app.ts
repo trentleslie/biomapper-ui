@@ -5,6 +5,7 @@ import { clerkMiddleware, getAuth } from "@clerk/express";
 import { createProxyMiddleware } from "http-proxy-middleware";
 import { CLERK_PROXY_PATH, clerkProxyMiddleware } from "./middlewares/clerkProxyMiddleware";
 import { identityHeaderMiddleware } from "./middlewares/identityHeader";
+import { providerKeyHeaderMiddleware } from "./middlewares/providerKeyHeader";
 import router from "./routes";
 import { logger } from "./lib/logger";
 
@@ -16,6 +17,10 @@ const PYTHON_API_BASE = `http://localhost:${PYTHON_API_PORT}`;
 const clerkEnabled = !!process.env.CLERK_SECRET_KEY;
 
 const app: Express = express();
+
+// The review assistant's provider key reaches the assistant-run route only; it is dropped from
+// every other request before anything else (logger, proxies) handles it.
+app.use(providerKeyHeaderMiddleware());
 
 app.use(
   pinoHttp({
