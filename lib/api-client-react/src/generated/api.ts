@@ -18,6 +18,9 @@ import type {
 
 import type {
   Annotator,
+  AssistantProviderList,
+  AssistantRunRequest,
+  AssistantStopResult,
   BatchMapRequest,
   BatchMapResponse,
   CreateFlagParams,
@@ -50,6 +53,14 @@ import type {
   JobUpdateRequest,
   ListHarmonizeItemsParams,
   ListHarmonizeReviewItemsParams,
+  ReviewBulkDecisionRequest,
+  ReviewBulkDecisionResult,
+  ReviewClearDecisionsRequest,
+  ReviewDecision,
+  ReviewDecisionList,
+  ReviewDecisionRequest,
+  ReviewItemCandidates,
+  ReviewSuggestionList,
   Vocabulary,
 } from "./api.schemas";
 
@@ -2753,7 +2764,7 @@ export const useResetHarmonizeFlags = <
 };
 
 /**
- * links, groups, review and unresolved hold every item of that kind in both arms, one row per item, with ref, arm, flagged, flag_source, suggested, one column group per cohort label (label_key, label_name, label_chosen_kg_id; several rows of one cohort are joined with " | " in key order), member_count, basis and the item's detail fields. JSON carries members as a list instead of the column groups. A table that does not apply to the run's kind has its header and no rows. eitl_pairs holds only flagged links and flagged groups (n - 1 pairs per group of n) in the columns the expert-in-the-loop pairs upload reads; it is CSV or JSON only. CSV and TSV cells that could start a spreadsheet formula are prefixed with an apostrophe.
+ * links, groups, review and unresolved hold every item of that kind in both arms, one row per item, with ref, arm, flagged, flag_source, suggested, one column group per cohort label (label_key, label_name, label_chosen_kg_id; several rows of one cohort are joined with " | " in key order), member_count, basis and the item's detail fields. JSON carries members as a list instead of the column groups. A table that does not apply to the run's kind has its header and no rows. eitl_pairs holds only flagged links and flagged groups (n - 1 pairs per group of n) in the columns the expert-in-the-loop pairs upload reads; it is CSV or JSON only. CSV and TSV cells that could start a spreadsheet formula are prefixed with an apostrophe. review_items holds one row per review item in impact order: ref, kind, label, engine_choice, certificate_state, evidence, assistant_choice, assistant_reason, assistant_provider, assistant_model, assistant_suggestion_id, assistant_recorded_at (the current suggestion: the assistant's, never BioMapper's resolution), decision_status, decision_answer, decision_matches_assistant, decision_note, decided_at (the caller's decision).
  * @summary Download one table of a finished run with the caller's effective flags
  */
 export const getExportHarmonizeRunUrl = (
@@ -2872,3 +2883,825 @@ export function useExportHarmonizeRun<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * The four providers (anthropic, openai, gemini, openrouter) and their current models; the first model of each is its default. There is no endpoint field anywhere: provider URLs are fixed on the server. A test harness may add provider "scripted" (needsKey false); it is never present in a real deployment.
+ * @summary The review assistant's providers and models (a server-side list)
+ */
+export const getListHarmonizeAssistantProvidersUrl = () => {
+  return `/api/harmonize/assistant/providers`;
+};
+
+export const listHarmonizeAssistantProviders = async (
+  options?: RequestInit,
+): Promise<AssistantProviderList> => {
+  return customFetch<AssistantProviderList>(
+    getListHarmonizeAssistantProvidersUrl(),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListHarmonizeAssistantProvidersQueryKey = () => {
+  return [`/api/harmonize/assistant/providers`] as const;
+};
+
+export const getListHarmonizeAssistantProvidersQueryOptions = <
+  TData = Awaited<ReturnType<typeof listHarmonizeAssistantProviders>>,
+  TError = ErrorType<ErrorResponse>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listHarmonizeAssistantProviders>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListHarmonizeAssistantProvidersQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listHarmonizeAssistantProviders>>
+  > = ({ signal }) =>
+    listHarmonizeAssistantProviders({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listHarmonizeAssistantProviders>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListHarmonizeAssistantProvidersQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listHarmonizeAssistantProviders>>
+>;
+export type ListHarmonizeAssistantProvidersQueryError =
+  ErrorType<ErrorResponse>;
+
+/**
+ * @summary The review assistant's providers and models (a server-side list)
+ */
+
+export function useListHarmonizeAssistantProviders<
+  TData = Awaited<ReturnType<typeof listHarmonizeAssistantProviders>>,
+  TError = ErrorType<ErrorResponse>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listHarmonizeAssistantProviders>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListHarmonizeAssistantProvidersQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * The researcher's own provider key travels in the x-provider-key header on this route only (the proxy drops it from every other request); it is never put in a URL, a body, storage or logs. The service resolves the scope to a fixed list of at most 50 review items in impact order before the model starts; the model can use only list_review_items, get_review_item, get_candidates (stored candidates only) and record_suggestion, and only on the listed items. The response is a text/event-stream: each event is an "event: <name>" line and one "data: <json>" line (see AssistantStreamEvent for every name and payload); ": keepalive" comment lines may appear between events. Read it with fetch and a stream reader (EventSource cannot POST or send headers). Closing the stream cancels the run within seconds; suggestions already recorded stay. Every text field in every event is plain text and must be rendered as text only, never as HTML, Markdown or links. Errors before the stream starts are JSON with a non-200 status; errors after it starts are "error" events followed by "done".
+ * @summary Start a review assistant run on the caller's finished run and stream its events
+ */
+export const getStartHarmonizeAssistantRunUrl = (jobId: string) => {
+  return `/api/harmonize/runs/${jobId}/assistant/runs`;
+};
+
+export const startHarmonizeAssistantRun = async (
+  jobId: string,
+  assistantRunRequest: AssistantRunRequest,
+  options?: RequestInit,
+): Promise<string> => {
+  return customFetch<string>(getStartHarmonizeAssistantRunUrl(jobId), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(assistantRunRequest),
+  });
+};
+
+export const getStartHarmonizeAssistantRunMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof startHarmonizeAssistantRun>>,
+    TError,
+    { jobId: string; data: BodyType<AssistantRunRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof startHarmonizeAssistantRun>>,
+  TError,
+  { jobId: string; data: BodyType<AssistantRunRequest> },
+  TContext
+> => {
+  const mutationKey = ["startHarmonizeAssistantRun"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof startHarmonizeAssistantRun>>,
+    { jobId: string; data: BodyType<AssistantRunRequest> }
+  > = (props) => {
+    const { jobId, data } = props ?? {};
+
+    return startHarmonizeAssistantRun(jobId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type StartHarmonizeAssistantRunMutationResult = NonNullable<
+  Awaited<ReturnType<typeof startHarmonizeAssistantRun>>
+>;
+export type StartHarmonizeAssistantRunMutationBody =
+  BodyType<AssistantRunRequest>;
+export type StartHarmonizeAssistantRunMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Start a review assistant run on the caller's finished run and stream its events
+ */
+export const useStartHarmonizeAssistantRun = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof startHarmonizeAssistantRun>>,
+    TError,
+    { jobId: string; data: BodyType<AssistantRunRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof startHarmonizeAssistantRun>>,
+  TError,
+  { jobId: string; data: BodyType<AssistantRunRequest> },
+  TContext
+> => {
+  return useMutation(getStartHarmonizeAssistantRunMutationOptions(options));
+};
+
+/**
+ * @summary Stop the caller's assistant run (its stream then ends with done, reason stopped)
+ */
+export const getStopHarmonizeAssistantRunUrl = (
+  jobId: string,
+  assistantRunId: string,
+) => {
+  return `/api/harmonize/runs/${jobId}/assistant/runs/${assistantRunId}/stop`;
+};
+
+export const stopHarmonizeAssistantRun = async (
+  jobId: string,
+  assistantRunId: string,
+  options?: RequestInit,
+): Promise<AssistantStopResult> => {
+  return customFetch<AssistantStopResult>(
+    getStopHarmonizeAssistantRunUrl(jobId, assistantRunId),
+    {
+      ...options,
+      method: "POST",
+    },
+  );
+};
+
+export const getStopHarmonizeAssistantRunMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof stopHarmonizeAssistantRun>>,
+    TError,
+    { jobId: string; assistantRunId: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof stopHarmonizeAssistantRun>>,
+  TError,
+  { jobId: string; assistantRunId: string },
+  TContext
+> => {
+  const mutationKey = ["stopHarmonizeAssistantRun"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof stopHarmonizeAssistantRun>>,
+    { jobId: string; assistantRunId: string }
+  > = (props) => {
+    const { jobId, assistantRunId } = props ?? {};
+
+    return stopHarmonizeAssistantRun(jobId, assistantRunId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type StopHarmonizeAssistantRunMutationResult = NonNullable<
+  Awaited<ReturnType<typeof stopHarmonizeAssistantRun>>
+>;
+
+export type StopHarmonizeAssistantRunMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Stop the caller's assistant run (its stream then ends with done, reason stopped)
+ */
+export const useStopHarmonizeAssistantRun = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof stopHarmonizeAssistantRun>>,
+    TError,
+    { jobId: string; assistantRunId: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof stopHarmonizeAssistantRun>>,
+  TError,
+  { jobId: string; assistantRunId: string },
+  TContext
+> => {
+  return useMutation(getStopHarmonizeAssistantRunMutationOptions(options));
+};
+
+/**
+ * @summary A row review item's stored candidates (at most 10; never a live engine request)
+ */
+export const getGetHarmonizeReviewItemCandidatesUrl = (
+  jobId: string,
+  ref: string,
+) => {
+  return `/api/harmonize/runs/${jobId}/review-items/${ref}/candidates`;
+};
+
+export const getHarmonizeReviewItemCandidates = async (
+  jobId: string,
+  ref: string,
+  options?: RequestInit,
+): Promise<ReviewItemCandidates> => {
+  return customFetch<ReviewItemCandidates>(
+    getGetHarmonizeReviewItemCandidatesUrl(jobId, ref),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getGetHarmonizeReviewItemCandidatesQueryKey = (
+  jobId: string,
+  ref: string,
+) => {
+  return [
+    `/api/harmonize/runs/${jobId}/review-items/${ref}/candidates`,
+  ] as const;
+};
+
+export const getGetHarmonizeReviewItemCandidatesQueryOptions = <
+  TData = Awaited<ReturnType<typeof getHarmonizeReviewItemCandidates>>,
+  TError = ErrorType<ErrorResponse>,
+>(
+  jobId: string,
+  ref: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getHarmonizeReviewItemCandidates>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getGetHarmonizeReviewItemCandidatesQueryKey(jobId, ref);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getHarmonizeReviewItemCandidates>>
+  > = ({ signal }) =>
+    getHarmonizeReviewItemCandidates(jobId, ref, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!(jobId && ref),
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getHarmonizeReviewItemCandidates>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetHarmonizeReviewItemCandidatesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getHarmonizeReviewItemCandidates>>
+>;
+export type GetHarmonizeReviewItemCandidatesQueryError =
+  ErrorType<ErrorResponse>;
+
+/**
+ * @summary A row review item's stored candidates (at most 10; never a live engine request)
+ */
+
+export function useGetHarmonizeReviewItemCandidates<
+  TData = Awaited<ReturnType<typeof getHarmonizeReviewItemCandidates>>,
+  TError = ErrorType<ErrorResponse>,
+>(
+  jobId: string,
+  ref: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getHarmonizeReviewItemCandidates>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetHarmonizeReviewItemCandidatesQueryOptions(
+    jobId,
+    ref,
+    options,
+  );
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * A suggestion is a suggestion: show it as the assistant's (or another agent's), never as BioMapper's resolution and never as the researcher's decision. reason is model output: plain text only.
+ * @summary The run's current suggestions with authorship, in impact order
+ */
+export const getListHarmonizeSuggestionsUrl = (jobId: string) => {
+  return `/api/harmonize/runs/${jobId}/suggestions`;
+};
+
+export const listHarmonizeSuggestions = async (
+  jobId: string,
+  options?: RequestInit,
+): Promise<ReviewSuggestionList> => {
+  return customFetch<ReviewSuggestionList>(
+    getListHarmonizeSuggestionsUrl(jobId),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListHarmonizeSuggestionsQueryKey = (jobId: string) => {
+  return [`/api/harmonize/runs/${jobId}/suggestions`] as const;
+};
+
+export const getListHarmonizeSuggestionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listHarmonizeSuggestions>>,
+  TError = ErrorType<ErrorResponse>,
+>(
+  jobId: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listHarmonizeSuggestions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListHarmonizeSuggestionsQueryKey(jobId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listHarmonizeSuggestions>>
+  > = ({ signal }) =>
+    listHarmonizeSuggestions(jobId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!jobId,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof listHarmonizeSuggestions>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListHarmonizeSuggestionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listHarmonizeSuggestions>>
+>;
+export type ListHarmonizeSuggestionsQueryError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary The run's current suggestions with authorship, in impact order
+ */
+
+export function useListHarmonizeSuggestions<
+  TData = Awaited<ReturnType<typeof listHarmonizeSuggestions>>,
+  TError = ErrorType<ErrorResponse>,
+>(
+  jobId: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listHarmonizeSuggestions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListHarmonizeSuggestionsQueryOptions(jobId, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary The caller's decisions on the run's review items
+ */
+export const getListHarmonizeDecisionsUrl = (jobId: string) => {
+  return `/api/harmonize/runs/${jobId}/decisions`;
+};
+
+export const listHarmonizeDecisions = async (
+  jobId: string,
+  options?: RequestInit,
+): Promise<ReviewDecisionList> => {
+  return customFetch<ReviewDecisionList>(getListHarmonizeDecisionsUrl(jobId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListHarmonizeDecisionsQueryKey = (jobId: string) => {
+  return [`/api/harmonize/runs/${jobId}/decisions`] as const;
+};
+
+export const getListHarmonizeDecisionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listHarmonizeDecisions>>,
+  TError = ErrorType<ErrorResponse>,
+>(
+  jobId: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listHarmonizeDecisions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListHarmonizeDecisionsQueryKey(jobId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listHarmonizeDecisions>>
+  > = ({ signal }) =>
+    listHarmonizeDecisions(jobId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!jobId,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof listHarmonizeDecisions>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListHarmonizeDecisionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listHarmonizeDecisions>>
+>;
+export type ListHarmonizeDecisionsQueryError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary The caller's decisions on the run's review items
+ */
+
+export function useListHarmonizeDecisions<
+  TData = Awaited<ReturnType<typeof listHarmonizeDecisions>>,
+  TError = ErrorType<ErrorResponse>,
+>(
+  jobId: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof listHarmonizeDecisions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListHarmonizeDecisionsQueryOptions(jobId, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * A decision is a record only: it changes no identifier, no link and no flag. settled takes an answer (a row: a stored candidate CURIE, the engine's choice, or "none"; a link: same, different or cannot_tell); send_to_expert and left take none. matchesSuggestion and suggestionId compare the answer with the suggestion current at the time.
+ * @summary Set the caller's decision on one review item
+ */
+export const getSetHarmonizeDecisionUrl = (jobId: string, ref: string) => {
+  return `/api/harmonize/runs/${jobId}/decisions/${ref}`;
+};
+
+export const setHarmonizeDecision = async (
+  jobId: string,
+  ref: string,
+  reviewDecisionRequest: ReviewDecisionRequest,
+  options?: RequestInit,
+): Promise<ReviewDecision> => {
+  return customFetch<ReviewDecision>(getSetHarmonizeDecisionUrl(jobId, ref), {
+    ...options,
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(reviewDecisionRequest),
+  });
+};
+
+export const getSetHarmonizeDecisionMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setHarmonizeDecision>>,
+    TError,
+    { jobId: string; ref: string; data: BodyType<ReviewDecisionRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setHarmonizeDecision>>,
+  TError,
+  { jobId: string; ref: string; data: BodyType<ReviewDecisionRequest> },
+  TContext
+> => {
+  const mutationKey = ["setHarmonizeDecision"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setHarmonizeDecision>>,
+    { jobId: string; ref: string; data: BodyType<ReviewDecisionRequest> }
+  > = (props) => {
+    const { jobId, ref, data } = props ?? {};
+
+    return setHarmonizeDecision(jobId, ref, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetHarmonizeDecisionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setHarmonizeDecision>>
+>;
+export type SetHarmonizeDecisionMutationBody = BodyType<ReviewDecisionRequest>;
+export type SetHarmonizeDecisionMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Set the caller's decision on one review item
+ */
+export const useSetHarmonizeDecision = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setHarmonizeDecision>>,
+    TError,
+    { jobId: string; ref: string; data: BodyType<ReviewDecisionRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof setHarmonizeDecision>>,
+  TError,
+  { jobId: string; ref: string; data: BodyType<ReviewDecisionRequest> },
+  TContext
+> => {
+  return useMutation(getSetHarmonizeDecisionMutationOptions(options));
+};
+
+/**
+ * With useSuggestion (status settled, no answer) each item takes its current suggestion as its answer; items with no suggestion are skipped and listed in skipped. Validation is all or nothing.
+ * @summary Set one decision on many review items
+ */
+export const getBulkHarmonizeDecisionsUrl = (jobId: string) => {
+  return `/api/harmonize/runs/${jobId}/decisions/bulk`;
+};
+
+export const bulkHarmonizeDecisions = async (
+  jobId: string,
+  reviewBulkDecisionRequest: ReviewBulkDecisionRequest,
+  options?: RequestInit,
+): Promise<ReviewBulkDecisionResult> => {
+  return customFetch<ReviewBulkDecisionResult>(
+    getBulkHarmonizeDecisionsUrl(jobId),
+    {
+      ...options,
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      body: JSON.stringify(reviewBulkDecisionRequest),
+    },
+  );
+};
+
+export const getBulkHarmonizeDecisionsMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof bulkHarmonizeDecisions>>,
+    TError,
+    { jobId: string; data: BodyType<ReviewBulkDecisionRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof bulkHarmonizeDecisions>>,
+  TError,
+  { jobId: string; data: BodyType<ReviewBulkDecisionRequest> },
+  TContext
+> => {
+  const mutationKey = ["bulkHarmonizeDecisions"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof bulkHarmonizeDecisions>>,
+    { jobId: string; data: BodyType<ReviewBulkDecisionRequest> }
+  > = (props) => {
+    const { jobId, data } = props ?? {};
+
+    return bulkHarmonizeDecisions(jobId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type BulkHarmonizeDecisionsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof bulkHarmonizeDecisions>>
+>;
+export type BulkHarmonizeDecisionsMutationBody =
+  BodyType<ReviewBulkDecisionRequest>;
+export type BulkHarmonizeDecisionsMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Set one decision on many review items
+ */
+export const useBulkHarmonizeDecisions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof bulkHarmonizeDecisions>>,
+    TError,
+    { jobId: string; data: BodyType<ReviewBulkDecisionRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof bulkHarmonizeDecisions>>,
+  TError,
+  { jobId: string; data: BodyType<ReviewBulkDecisionRequest> },
+  TContext
+> => {
+  return useMutation(getBulkHarmonizeDecisionsMutationOptions(options));
+};
+
+/**
+ * @summary Clear the caller's decisions (all of them, or those for refs)
+ */
+export const getClearHarmonizeDecisionsUrl = (jobId: string) => {
+  return `/api/harmonize/runs/${jobId}/decisions/clear`;
+};
+
+export const clearHarmonizeDecisions = async (
+  jobId: string,
+  reviewClearDecisionsRequest: ReviewClearDecisionsRequest,
+  options?: RequestInit,
+): Promise<ReviewDecisionList> => {
+  return customFetch<ReviewDecisionList>(getClearHarmonizeDecisionsUrl(jobId), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(reviewClearDecisionsRequest),
+  });
+};
+
+export const getClearHarmonizeDecisionsMutationOptions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof clearHarmonizeDecisions>>,
+    TError,
+    { jobId: string; data: BodyType<ReviewClearDecisionsRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof clearHarmonizeDecisions>>,
+  TError,
+  { jobId: string; data: BodyType<ReviewClearDecisionsRequest> },
+  TContext
+> => {
+  const mutationKey = ["clearHarmonizeDecisions"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof clearHarmonizeDecisions>>,
+    { jobId: string; data: BodyType<ReviewClearDecisionsRequest> }
+  > = (props) => {
+    const { jobId, data } = props ?? {};
+
+    return clearHarmonizeDecisions(jobId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ClearHarmonizeDecisionsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof clearHarmonizeDecisions>>
+>;
+export type ClearHarmonizeDecisionsMutationBody =
+  BodyType<ReviewClearDecisionsRequest>;
+export type ClearHarmonizeDecisionsMutationError = ErrorType<ErrorResponse>;
+
+/**
+ * @summary Clear the caller's decisions (all of them, or those for refs)
+ */
+export const useClearHarmonizeDecisions = <
+  TError = ErrorType<ErrorResponse>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof clearHarmonizeDecisions>>,
+    TError,
+    { jobId: string; data: BodyType<ReviewClearDecisionsRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof clearHarmonizeDecisions>>,
+  TError,
+  { jobId: string; data: BodyType<ReviewClearDecisionsRequest> },
+  TContext
+> => {
+  return useMutation(getClearHarmonizeDecisionsMutationOptions(options));
+};

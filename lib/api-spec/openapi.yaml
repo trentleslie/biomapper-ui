@@ -20,6 +20,10 @@ tags:
     description: Job history and management operations
   - name: harmonize
     description: User-scoped cohort harmonization runs
+  - name: harmonize-review
+    description: >-
+      The review assistant on a finished harmonization run (the researcher's own LLM key over the
+      package's review tools), suggestions with authorship, and the researcher's decisions
 paths:
   /healthz:
     get:
@@ -1055,7 +1059,12 @@ paths:
         the run's kind has its header and no rows. eitl_pairs holds only flagged links and
         flagged groups (n - 1 pairs per group of n) in the columns the expert-in-the-loop
         pairs upload reads; it is CSV or JSON only. CSV and TSV cells that could start a
-        spreadsheet formula are prefixed with an apostrophe.
+        spreadsheet formula are prefixed with an apostrophe. review_items holds one row per
+        review item in impact order: ref, kind, label, engine_choice, certificate_state,
+        evidence, assistant_choice, assistant_reason, assistant_provider, assistant_model,
+        assistant_suggestion_id, assistant_recorded_at (the current suggestion: the
+        assistant's, never BioMapper's resolution), decision_status, decision_answer,
+        decision_matches_assistant, decision_note, decided_at (the caller's decision).
       parameters:
         - name: jobId
           in: path
@@ -1122,11 +1131,414 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /harmonize/assistant/providers:
+    get:
+      operationId: listHarmonizeAssistantProviders
+      tags: [harmonize-review]
+      summary: The review assistant's providers and models (a server-side list)
+      description: >-
+        The four providers (anthropic, openai, gemini, openrouter) and their current models;
+        the first model of each is its default. There is no endpoint field anywhere: provider
+        URLs are fixed on the server. A test harness may add provider "scripted" (needsKey
+        false); it is never present in a real deployment.
+      responses:
+        "200":
+          description: Providers, models and limits
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantProviderList"
+        "400":
+          description: Missing user ID header
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/assistant/runs:
+    post:
+      operationId: startHarmonizeAssistantRun
+      tags: [harmonize-review]
+      summary: Start a review assistant run on the caller's finished run and stream its events
+      description: >-
+        The researcher's own provider key travels in the x-provider-key header on this route
+        only (the proxy drops it from every other request); it is never put in a URL, a body,
+        storage or logs. The service resolves the scope to a fixed list of at most 50 review
+        items in impact order before the model starts; the model can use only
+        list_review_items, get_review_item, get_candidates (stored candidates only) and
+        record_suggestion, and only on the listed items. The response is a text/event-stream:
+        each event is an "event: <name>" line and one "data: <json>" line (see
+        AssistantStreamEvent for every name and payload); ": keepalive" comment lines may
+        appear between events. Read it with fetch and a stream reader (EventSource cannot POST
+        or send headers). Closing the stream cancels the run within seconds; suggestions
+        already recorded stay. Every text field in every event is plain text and must be
+        rendered as text only, never as HTML, Markdown or links. Errors before the stream
+        starts are JSON with a non-200 status; errors after it starts are "error" events
+        followed by "done".
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-provider-key
+          in: header
+          required: false
+          description: >-
+            The researcher's API key for the chosen provider. Required for every provider
+            except the harness-only "scripted" one. Held in memory for one run only.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssistantRunRequest"
+      responses:
+        "200":
+          description: The run's events, as a server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE lines; each event's payload is an AssistantStreamEvent data object
+        "400":
+          description: >-
+            Missing user ID header, no key, an unknown provider or model, an unknown request
+            field, a message over 2000 characters, more than 50 refs, refs that are not review
+            items of the run, no matching items, or a run with no review items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user, or the named conversation has ended
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            The run has not finished, the job runner is not running, the caller already has an
+            assistant run going, the app is at its limit of assistant runs, or the conversation
+            reached 20 turns
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/assistant/runs/{assistantRunId}/stop:
+    post:
+      operationId: stopHarmonizeAssistantRun
+      tags: [harmonize-review]
+      summary: Stop the caller's assistant run (its stream then ends with done, reason stopped)
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: assistantRunId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The run is stopping
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantStopResult"
+        "400":
+          description: Missing user ID header
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user, or no such assistant run going
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/review-items/{ref}/candidates:
+    get:
+      operationId: getHarmonizeReviewItemCandidates
+      tags: [harmonize-review]
+      summary: A row review item's stored candidates (at most 10; never a live engine request)
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: >-
+            The stored candidates. status is the item's evidence; candidates are read only when
+            it is present. A link item has none.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewItemCandidates"
+        "400":
+          description: Missing user ID header, or a run with no review items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user, or no such review item in the run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run has not finished, or the job runner is not running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/suggestions:
+    get:
+      operationId: listHarmonizeSuggestions
+      tags: [harmonize-review]
+      summary: The run's current suggestions with authorship, in impact order
+      description: >-
+        A suggestion is a suggestion: show it as the assistant's (or another agent's), never as
+        BioMapper's resolution and never as the researcher's decision. reason is model output:
+        plain text only.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current suggestions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewSuggestionList"
+        "400":
+          description: Missing user ID header, or a run with no review items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run has not finished, or the job runner is not running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/decisions:
+    get:
+      operationId: listHarmonizeDecisions
+      tags: [harmonize-review]
+      summary: The caller's decisions on the run's review items
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The caller's decisions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewDecisionList"
+        "400":
+          description: Missing user ID header, or a run with no review items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run has not finished, or the job runner is not running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/decisions/{ref}:
+    put:
+      operationId: setHarmonizeDecision
+      tags: [harmonize-review]
+      summary: Set the caller's decision on one review item
+      description: >-
+        A decision is a record only: it changes no identifier, no link and no flag. settled
+        takes an answer (a row: a stored candidate CURIE, the engine's choice, or "none"; a
+        link: same, different or cannot_tell); send_to_expert and left take none.
+        matchesSuggestion and suggestionId compare the answer with the suggestion current at
+        the time.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewDecisionRequest"
+      responses:
+        "200":
+          description: The stored decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewDecision"
+        "400":
+          description: >-
+            Missing user ID header, an unknown ref or status, an answer the item does not take,
+            or a note over 2000 characters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run has not finished, or the job runner is not running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/decisions/bulk:
+    post:
+      operationId: bulkHarmonizeDecisions
+      tags: [harmonize-review]
+      summary: Set one decision on many review items
+      description: >-
+        With useSuggestion (status settled, no answer) each item takes its current suggestion
+        as its answer; items with no suggestion are skipped and listed in skipped. Validation
+        is all or nothing.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewBulkDecisionRequest"
+      responses:
+        "200":
+          description: The stored decisions and the skipped refs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewBulkDecisionResult"
+        "400":
+          description: >-
+            Missing user ID header, an unknown ref or status, an answer an item does not take,
+            useSuggestion with another status or an answer, or more than 500 refs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run has not finished, or the job runner is not running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /harmonize/runs/{jobId}/decisions/clear:
+    post:
+      operationId: clearHarmonizeDecisions
+      tags: [harmonize-review]
+      summary: Clear the caller's decisions (all of them, or those for refs)
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewClearDecisionsRequest"
+      responses:
+        "200":
+          description: The decisions left
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewDecisionList"
+        "400":
+          description: Missing user ID header
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such run for this user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The run has not finished, or the job runner is not running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   schemas:
     HarmonizeExportTable:
       type: string
-      enum: [links, groups, review, unresolved, eitl_pairs]
+      enum: [links, groups, review, unresolved, eitl_pairs, review_items]
 
     HarmonizeExportFormat:
       type: string
@@ -1581,7 +1993,11 @@ components:
       properties:
         kind:
           type: string
-          enum: [two_cohort, many_cohort]
+          enum: [two_cohort, many_cohort, review_small, review_large]
+          description: >-
+            review_small and review_large are invented runs for the review assistant (15 and 59
+            review items), built to the end offline on the job runner: the response is already
+            complete. They need the job runner (409 with the replay backend).
       required:
         - kind
 
@@ -2152,3 +2568,510 @@ components:
         - jobId
         - impact
         - nextStep
+
+    # ---------------------------------------------------------------------
+    # Review assistant (issues #44-#47). Model output (reason, text, message fields) is plain
+    # text: render it as text only, never as HTML, Markdown or links.
+    # ---------------------------------------------------------------------
+
+    AssistantModel:
+      type: object
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+      required: [id, label]
+
+    AssistantProvider:
+      type: object
+      properties:
+        id:
+          type: string
+          description: anthropic, openai, gemini, openrouter (or scripted in a test harness)
+        label:
+          type: string
+        needsKey:
+          type: boolean
+        keyHint:
+          type: string
+          description: What the provider's keys look like, for a placeholder only
+        defaultModel:
+          type: string
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/AssistantModel"
+      required: [id, label, needsKey, keyHint, defaultModel, models]
+
+    AssistantProviderList:
+      type: object
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: "#/components/schemas/AssistantProvider"
+        maxItems:
+          type: integer
+          description: Most review items one assistant run lists (50)
+        maxMessageChars:
+          type: integer
+          description: Longest researcher message (2000)
+      required: [providers, maxItems, maxMessageChars]
+
+    AssistantScope:
+      type: object
+      additionalProperties: false
+      description: >-
+        Either refs (at most 50) or a filter. The service resolves it to a fixed list of at
+        most 50 items in impact order; started.beyond counts matching items left out.
+      properties:
+        refs:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+          nullable: true
+        kind:
+          type: string
+          enum: [row, link]
+          nullable: true
+        unsuggestedOnly:
+          type: boolean
+          description: Only items with no suggestion yet
+
+    AssistantRunRequest:
+      type: object
+      additionalProperties: false
+      description: >-
+        No endpoint, URL or key field: unknown fields are refused. The key goes in the
+        x-provider-key header.
+      properties:
+        provider:
+          type: string
+        model:
+          type: string
+          nullable: true
+          description: A model id from the provider list; the provider's default when absent
+        message:
+          type: string
+          maxLength: 2000
+          nullable: true
+          description: >-
+            The researcher's instruction. It may set the order or ask for explanations; it
+            cannot widen the tools or the list.
+        conversationId:
+          type: string
+          nullable: true
+          description: >-
+            Continue a conversation (from a started event) of this user and run: kept in memory
+            for 30 minutes and at most 20 turns
+        scope:
+          $ref: "#/components/schemas/AssistantScope"
+      required: [provider]
+
+    AssistantStopResult:
+      type: object
+      properties:
+        assistantRunId:
+          type: string
+        stopping:
+          type: boolean
+      required: [assistantRunId, stopping]
+
+    AssistantListedItem:
+      type: object
+      properties:
+        ref:
+          type: string
+        kind:
+          type: string
+          enum: [row, link]
+        label:
+          type: string
+          description: Untrusted text from the cohort files (plain text)
+        evidence:
+          type: string
+        engineChoice:
+          type: string
+          nullable: true
+        position:
+          type: integer
+          description: 1-based place in the run's whole impact order
+      required: [ref, kind, label, evidence, engineChoice, position]
+
+    AssistantStartedData:
+      type: object
+      properties:
+        assistantRunId:
+          type: string
+          description: For the stop route
+        conversationId:
+          type: string
+          description: Name it in a follow-up request to continue the conversation
+        turn:
+          type: integer
+        provider:
+          type: string
+        model:
+          type: string
+        listed:
+          type: array
+          items:
+            $ref: "#/components/schemas/AssistantListedItem"
+        listedCount:
+          type: integer
+        beyond:
+          type: integer
+          description: Matching items not in this run (the list stops at 50)
+      required: [assistantRunId, conversationId, turn, provider, model, listed, listedCount, beyond]
+
+    AssistantToolCallData:
+      type: object
+      description: One tool call by the model, after it ran or was refused
+      properties:
+        tool:
+          type: string
+        refs:
+          type: array
+          items:
+            type: string
+        outcome:
+          type: string
+          enum: [ok, refused, failed]
+        message:
+          type: string
+          description: Why it was refused or failed (plain text); empty when ok
+      required: [tool, refs, outcome, message]
+
+    AssistantSuggestionData:
+      type: object
+      description: >-
+        A suggestion the assistant recorded. It is the assistant's suggestion, never
+        BioMapper's resolution and never the researcher's decision.
+      properties:
+        ref:
+          type: string
+        suggestionId:
+          type: string
+        choice:
+          type: string
+          description: A row's candidate CURIE, the engine's choice or none; a link's same, different or cannot_tell
+        choiceSource:
+          type: string
+        reason:
+          type: string
+          description: Model output, at most 500 characters (plain text)
+        provider:
+          type: string
+        model:
+          type: string
+        recordedAt:
+          type: string
+      required: [ref, suggestionId, choice, choiceSource, reason, provider, model, recordedAt]
+
+    AssistantTextData:
+      type: object
+      properties:
+        text:
+          type: string
+          description: Model output (plain text)
+      required: [text]
+
+    AssistantProgressData:
+      type: object
+      properties:
+        handled:
+          type: integer
+          description: Listed items with a suggestion recorded in this run
+        listed:
+          type: integer
+      required: [handled, listed]
+
+    AssistantErrorData:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum: [bad_key, rate_limited, provider_unreachable, provider_error, timeout, step_cap, error]
+        message:
+          type: string
+          description: Written for the researcher (plain text); never contains the key
+      required: [kind, message]
+
+    AssistantDoneData:
+      type: object
+      properties:
+        reason:
+          type: string
+          enum: [finished, stopped, error, timeout, step_cap]
+        handled:
+          type: integer
+        listed:
+          type: integer
+        notHandled:
+          type: integer
+          description: Listed items left without a suggestion by this run
+      required: [reason, handled, listed, notHandled]
+
+    AssistantStreamEvent:
+      description: >-
+        One server-sent event of an assistant run: "event: <event>" then "data: <data as
+        JSON>". Order: started, progress (0 of n), then any of tool_call, suggestion (each
+        followed by progress), text, error; done is always last.
+      oneOf:
+        - type: object
+          properties:
+            event:
+              type: string
+              enum: [started]
+            data:
+              $ref: "#/components/schemas/AssistantStartedData"
+          required: [event, data]
+        - type: object
+          properties:
+            event:
+              type: string
+              enum: [tool_call]
+            data:
+              $ref: "#/components/schemas/AssistantToolCallData"
+          required: [event, data]
+        - type: object
+          properties:
+            event:
+              type: string
+              enum: [suggestion]
+            data:
+              $ref: "#/components/schemas/AssistantSuggestionData"
+          required: [event, data]
+        - type: object
+          properties:
+            event:
+              type: string
+              enum: [text]
+            data:
+              $ref: "#/components/schemas/AssistantTextData"
+          required: [event, data]
+        - type: object
+          properties:
+            event:
+              type: string
+              enum: [progress]
+            data:
+              $ref: "#/components/schemas/AssistantProgressData"
+          required: [event, data]
+        - type: object
+          properties:
+            event:
+              type: string
+              enum: [error]
+            data:
+              $ref: "#/components/schemas/AssistantErrorData"
+          required: [event, data]
+        - type: object
+          properties:
+            event:
+              type: string
+              enum: [done]
+            data:
+              $ref: "#/components/schemas/AssistantDoneData"
+          required: [event, data]
+
+    ReviewCandidate:
+      type: object
+      properties:
+        curie:
+          type: string
+        name:
+          type: string
+          nullable: true
+          description: Untrusted text from the knowledge graph (plain text)
+        score:
+          type: number
+          nullable: true
+        categories:
+          type: array
+          items:
+            type: string
+        synonyms:
+          type: array
+          items:
+            type: string
+      required: [curie, name, score, categories, synonyms]
+
+    ReviewItemCandidates:
+      type: object
+      properties:
+        ref:
+          type: string
+        kind:
+          type: string
+          enum: [row, link]
+        status:
+          type: string
+          nullable: true
+          description: present, not_captured, fetch_failed, ... (the item's evidence)
+        engineChoice:
+          type: string
+          nullable: true
+        candidates:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewCandidate"
+      required: [ref, kind, status, engineChoice, candidates]
+
+    ReviewSuggestion:
+      type: object
+      description: >-
+        The current suggestion on one review item, with who made it. Never BioMapper's
+        resolution, never the researcher's decision.
+      properties:
+        ref:
+          type: string
+        kind:
+          type: string
+          enum: [row, link]
+        label:
+          type: string
+        suggestionId:
+          type: string
+        choice:
+          type: string
+        choiceSource:
+          type: string
+        reason:
+          type: string
+          description: Model output (plain text)
+        recordedAt:
+          type: string
+        byAssistant:
+          type: boolean
+          description: Whether this app's assistant made it (false for a suggestion made elsewhere)
+        provider:
+          type: string
+          nullable: true
+        model:
+          type: string
+          nullable: true
+        assistantRunId:
+          type: string
+          nullable: true
+      required: [ref, kind, label, suggestionId, choice, choiceSource, reason, recordedAt,
+                 byAssistant, provider, model, assistantRunId]
+
+    ReviewSuggestionList:
+      type: object
+      properties:
+        jobId:
+          type: string
+        suggestions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewSuggestion"
+      required: [jobId, suggestions]
+
+    ReviewDecisionStatus:
+      type: string
+      enum: [settled, send_to_expert, left]
+
+    ReviewDecision:
+      type: object
+      description: The researcher's decision on one review item. A record only.
+      properties:
+        ref:
+          type: string
+        status:
+          $ref: "#/components/schemas/ReviewDecisionStatus"
+        answer:
+          type: string
+          nullable: true
+        suggestionId:
+          type: string
+          nullable: true
+          description: The suggestion current when the decision was made
+        matchesSuggestion:
+          type: boolean
+          nullable: true
+          description: Settled only, with a suggestion present; null otherwise
+        note:
+          type: string
+        decidedAt:
+          type: string
+      required: [ref, status, answer, suggestionId, matchesSuggestion, note, decidedAt]
+
+    ReviewDecisionList:
+      type: object
+      properties:
+        jobId:
+          type: string
+        decisions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewDecision"
+      required: [jobId, decisions]
+
+    ReviewDecisionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          $ref: "#/components/schemas/ReviewDecisionStatus"
+        answer:
+          type: string
+          nullable: true
+        note:
+          type: string
+          maxLength: 2000
+          nullable: true
+      required: [status]
+
+    ReviewBulkDecisionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        refs:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+        status:
+          $ref: "#/components/schemas/ReviewDecisionStatus"
+        answer:
+          type: string
+          nullable: true
+        useSuggestion:
+          type: boolean
+        note:
+          type: string
+          maxLength: 2000
+          nullable: true
+      required: [refs, status]
+
+    ReviewBulkDecisionResult:
+      type: object
+      properties:
+        jobId:
+          type: string
+        decisions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReviewDecision"
+        skipped:
+          type: array
+          items:
+            type: string
+          description: useSuggestion only, items with no current suggestion
+      required: [jobId, decisions, skipped]
+
+    ReviewClearDecisionsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        refs:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+          nullable: true
+          description: Absent or null clears all of the caller's decisions on the run

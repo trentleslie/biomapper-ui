@@ -15,4 +15,5 @@ export const HarmonizeExportTable = {
   review: "review",
   unresolved: "unresolved",
   eitl_pairs: "eitl_pairs",
+  review_items: "review_items",
 } as const;

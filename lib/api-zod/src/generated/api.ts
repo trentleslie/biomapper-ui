@@ -793,7 +793,11 @@ export const SubmitHarmonizeManyResponse = zod
  * @summary Start a run on a built-in example dataset (two-cohort or many-cohort)
  */
 export const SubmitHarmonizeExampleBody = zod.object({
-  kind: zod.enum(["two_cohort", "many_cohort"]),
+  kind: zod
+    .enum(["two_cohort", "many_cohort", "review_small", "review_large"])
+    .describe(
+      "review_small and review_large are invented runs for the review assistant (15 and 59 review items), built to the end offline on the job runner: the response is already complete. They need the job runner (409 with the replay backend).",
+    ),
 });
 
 export const SubmitHarmonizeExampleResponse = zod
@@ -1703,7 +1707,7 @@ export const ResetHarmonizeFlagsResponse = zod.object({
 });
 
 /**
- * links, groups, review and unresolved hold every item of that kind in both arms, one row per item, with ref, arm, flagged, flag_source, suggested, one column group per cohort label (label_key, label_name, label_chosen_kg_id; several rows of one cohort are joined with " | " in key order), member_count, basis and the item's detail fields. JSON carries members as a list instead of the column groups. A table that does not apply to the run's kind has its header and no rows. eitl_pairs holds only flagged links and flagged groups (n - 1 pairs per group of n) in the columns the expert-in-the-loop pairs upload reads; it is CSV or JSON only. CSV and TSV cells that could start a spreadsheet formula are prefixed with an apostrophe.
+ * links, groups, review and unresolved hold every item of that kind in both arms, one row per item, with ref, arm, flagged, flag_source, suggested, one column group per cohort label (label_key, label_name, label_chosen_kg_id; several rows of one cohort are joined with " | " in key order), member_count, basis and the item's detail fields. JSON carries members as a list instead of the column groups. A table that does not apply to the run's kind has its header and no rows. eitl_pairs holds only flagged links and flagged groups (n - 1 pairs per group of n) in the columns the expert-in-the-loop pairs upload reads; it is CSV or JSON only. CSV and TSV cells that could start a spreadsheet formula are prefixed with an apostrophe. review_items holds one row per review item in impact order: ref, kind, label, engine_choice, certificate_state, evidence, assistant_choice, assistant_reason, assistant_provider, assistant_model, assistant_suggestion_id, assistant_recorded_at (the current suggestion: the assistant's, never BioMapper's resolution), decision_status, decision_answer, decision_matches_assistant, decision_note, decided_at (the caller's decision).
  * @summary Download one table of a finished run with the caller's effective flags
  */
 export const ExportHarmonizeRunParams = zod.object({
@@ -1711,7 +1715,14 @@ export const ExportHarmonizeRunParams = zod.object({
 });
 
 export const ExportHarmonizeRunQueryParams = zod.object({
-  table: zod.enum(["links", "groups", "review", "unresolved", "eitl_pairs"]),
+  table: zod.enum([
+    "links",
+    "groups",
+    "review",
+    "unresolved",
+    "eitl_pairs",
+    "review_items",
+  ]),
   format: zod.enum(["csv", "tsv", "json"]),
 });
 
@@ -1722,3 +1733,329 @@ export const ExportHarmonizeRunResponseItem = zod.record(
 export const ExportHarmonizeRunResponse = zod.array(
   ExportHarmonizeRunResponseItem,
 );
+
+/**
+ * The four providers (anthropic, openai, gemini, openrouter) and their current models; the first model of each is its default. There is no endpoint field anywhere: provider URLs are fixed on the server. A test harness may add provider "scripted" (needsKey false); it is never present in a real deployment.
+ * @summary The review assistant's providers and models (a server-side list)
+ */
+export const ListHarmonizeAssistantProvidersResponse = zod.object({
+  providers: zod.array(
+    zod.object({
+      id: zod
+        .string()
+        .describe(
+          "anthropic, openai, gemini, openrouter (or scripted in a test harness)",
+        ),
+      label: zod.string(),
+      needsKey: zod.boolean(),
+      keyHint: zod
+        .string()
+        .describe("What the provider's keys look like, for a placeholder only"),
+      defaultModel: zod.string(),
+      models: zod.array(
+        zod.object({
+          id: zod.string(),
+          label: zod.string(),
+        }),
+      ),
+    }),
+  ),
+  maxItems: zod
+    .number()
+    .describe("Most review items one assistant run lists (50)"),
+  maxMessageChars: zod.number().describe("Longest researcher message (2000)"),
+});
+
+/**
+ * The researcher's own provider key travels in the x-provider-key header on this route only (the proxy drops it from every other request); it is never put in a URL, a body, storage or logs. The service resolves the scope to a fixed list of at most 50 review items in impact order before the model starts; the model can use only list_review_items, get_review_item, get_candidates (stored candidates only) and record_suggestion, and only on the listed items. The response is a text/event-stream: each event is an "event: <name>" line and one "data: <json>" line (see AssistantStreamEvent for every name and payload); ": keepalive" comment lines may appear between events. Read it with fetch and a stream reader (EventSource cannot POST or send headers). Closing the stream cancels the run within seconds; suggestions already recorded stay. Every text field in every event is plain text and must be rendered as text only, never as HTML, Markdown or links. Errors before the stream starts are JSON with a non-200 status; errors after it starts are "error" events followed by "done".
+ * @summary Start a review assistant run on the caller's finished run and stream its events
+ */
+export const StartHarmonizeAssistantRunParams = zod.object({
+  jobId: zod.coerce.string(),
+});
+
+export const StartHarmonizeAssistantRunHeader = zod.object({
+  "x-provider-key": zod
+    .string()
+    .optional()
+    .describe(
+      'The researcher\'s API key for the chosen provider. Required for every provider except the harness-only \"scripted\" one. Held in memory for one run only.',
+    ),
+});
+
+export const startHarmonizeAssistantRunBodyMessageMax = 2000;
+
+export const startHarmonizeAssistantRunBodyScopeRefsMax = 50;
+
+export const StartHarmonizeAssistantRunBody = zod
+  .object({
+    provider: zod.string(),
+    model: zod
+      .string()
+      .nullish()
+      .describe(
+        "A model id from the provider list; the provider's default when absent",
+      ),
+    message: zod
+      .string()
+      .max(startHarmonizeAssistantRunBodyMessageMax)
+      .nullish()
+      .describe(
+        "The researcher's instruction. It may set the order or ask for explanations; it cannot widen the tools or the list.",
+      ),
+    conversationId: zod
+      .string()
+      .nullish()
+      .describe(
+        "Continue a conversation (from a started event) of this user and run: kept in memory for 30 minutes and at most 20 turns",
+      ),
+    scope: zod
+      .object({
+        refs: zod
+          .array(zod.string())
+          .max(startHarmonizeAssistantRunBodyScopeRefsMax)
+          .nullish(),
+        kind: zod.enum(["row", "link"]).nullish(),
+        unsuggestedOnly: zod
+          .boolean()
+          .optional()
+          .describe("Only items with no suggestion yet"),
+      })
+      .optional()
+      .describe(
+        "Either refs (at most 50) or a filter. The service resolves it to a fixed list of at most 50 items in impact order; started.beyond counts matching items left out.",
+      ),
+  })
+  .describe(
+    "No endpoint, URL or key field: unknown fields are refused. The key goes in the x-provider-key header.",
+  );
+
+/**
+ * @summary Stop the caller's assistant run (its stream then ends with done, reason stopped)
+ */
+export const StopHarmonizeAssistantRunParams = zod.object({
+  jobId: zod.coerce.string(),
+  assistantRunId: zod.coerce.string(),
+});
+
+export const StopHarmonizeAssistantRunResponse = zod.object({
+  assistantRunId: zod.string(),
+  stopping: zod.boolean(),
+});
+
+/**
+ * @summary A row review item's stored candidates (at most 10; never a live engine request)
+ */
+export const GetHarmonizeReviewItemCandidatesParams = zod.object({
+  jobId: zod.coerce.string(),
+  ref: zod.coerce.string(),
+});
+
+export const GetHarmonizeReviewItemCandidatesResponse = zod.object({
+  ref: zod.string(),
+  kind: zod.enum(["row", "link"]),
+  status: zod
+    .string()
+    .nullable()
+    .describe("present, not_captured, fetch_failed, ... (the item's evidence)"),
+  engineChoice: zod.string().nullable(),
+  candidates: zod.array(
+    zod.object({
+      curie: zod.string(),
+      name: zod
+        .string()
+        .nullable()
+        .describe("Untrusted text from the knowledge graph (plain text)"),
+      score: zod.number().nullable(),
+      categories: zod.array(zod.string()),
+      synonyms: zod.array(zod.string()),
+    }),
+  ),
+});
+
+/**
+ * A suggestion is a suggestion: show it as the assistant's (or another agent's), never as BioMapper's resolution and never as the researcher's decision. reason is model output: plain text only.
+ * @summary The run's current suggestions with authorship, in impact order
+ */
+export const ListHarmonizeSuggestionsParams = zod.object({
+  jobId: zod.coerce.string(),
+});
+
+export const ListHarmonizeSuggestionsResponse = zod.object({
+  jobId: zod.string(),
+  suggestions: zod.array(
+    zod
+      .object({
+        ref: zod.string(),
+        kind: zod.enum(["row", "link"]),
+        label: zod.string(),
+        suggestionId: zod.string(),
+        choice: zod.string(),
+        choiceSource: zod.string(),
+        reason: zod.string().describe("Model output (plain text)"),
+        recordedAt: zod.string(),
+        byAssistant: zod
+          .boolean()
+          .describe(
+            "Whether this app's assistant made it (false for a suggestion made elsewhere)",
+          ),
+        provider: zod.string().nullable(),
+        model: zod.string().nullable(),
+        assistantRunId: zod.string().nullable(),
+      })
+      .describe(
+        "The current suggestion on one review item, with who made it. Never BioMapper's resolution, never the researcher's decision.",
+      ),
+  ),
+});
+
+/**
+ * @summary The caller's decisions on the run's review items
+ */
+export const ListHarmonizeDecisionsParams = zod.object({
+  jobId: zod.coerce.string(),
+});
+
+export const ListHarmonizeDecisionsResponse = zod.object({
+  jobId: zod.string(),
+  decisions: zod.array(
+    zod
+      .object({
+        ref: zod.string(),
+        status: zod.enum(["settled", "send_to_expert", "left"]),
+        answer: zod.string().nullable(),
+        suggestionId: zod
+          .string()
+          .nullable()
+          .describe("The suggestion current when the decision was made"),
+        matchesSuggestion: zod
+          .boolean()
+          .nullable()
+          .describe("Settled only, with a suggestion present; null otherwise"),
+        note: zod.string(),
+        decidedAt: zod.string(),
+      })
+      .describe("The researcher's decision on one review item. A record only."),
+  ),
+});
+
+/**
+ * A decision is a record only: it changes no identifier, no link and no flag. settled takes an answer (a row: a stored candidate CURIE, the engine's choice, or "none"; a link: same, different or cannot_tell); send_to_expert and left take none. matchesSuggestion and suggestionId compare the answer with the suggestion current at the time.
+ * @summary Set the caller's decision on one review item
+ */
+export const SetHarmonizeDecisionParams = zod.object({
+  jobId: zod.coerce.string(),
+  ref: zod.coerce.string(),
+});
+
+export const setHarmonizeDecisionBodyNoteMax = 2000;
+
+export const SetHarmonizeDecisionBody = zod.object({
+  status: zod.enum(["settled", "send_to_expert", "left"]),
+  answer: zod.string().nullish(),
+  note: zod.string().max(setHarmonizeDecisionBodyNoteMax).nullish(),
+});
+
+export const SetHarmonizeDecisionResponse = zod
+  .object({
+    ref: zod.string(),
+    status: zod.enum(["settled", "send_to_expert", "left"]),
+    answer: zod.string().nullable(),
+    suggestionId: zod
+      .string()
+      .nullable()
+      .describe("The suggestion current when the decision was made"),
+    matchesSuggestion: zod
+      .boolean()
+      .nullable()
+      .describe("Settled only, with a suggestion present; null otherwise"),
+    note: zod.string(),
+    decidedAt: zod.string(),
+  })
+  .describe("The researcher's decision on one review item. A record only.");
+
+/**
+ * With useSuggestion (status settled, no answer) each item takes its current suggestion as its answer; items with no suggestion are skipped and listed in skipped. Validation is all or nothing.
+ * @summary Set one decision on many review items
+ */
+export const BulkHarmonizeDecisionsParams = zod.object({
+  jobId: zod.coerce.string(),
+});
+
+export const bulkHarmonizeDecisionsBodyRefsMax = 500;
+
+export const bulkHarmonizeDecisionsBodyNoteMax = 2000;
+
+export const BulkHarmonizeDecisionsBody = zod.object({
+  refs: zod.array(zod.string()).min(1).max(bulkHarmonizeDecisionsBodyRefsMax),
+  status: zod.enum(["settled", "send_to_expert", "left"]),
+  answer: zod.string().nullish(),
+  useSuggestion: zod.boolean().optional(),
+  note: zod.string().max(bulkHarmonizeDecisionsBodyNoteMax).nullish(),
+});
+
+export const BulkHarmonizeDecisionsResponse = zod.object({
+  jobId: zod.string(),
+  decisions: zod.array(
+    zod
+      .object({
+        ref: zod.string(),
+        status: zod.enum(["settled", "send_to_expert", "left"]),
+        answer: zod.string().nullable(),
+        suggestionId: zod
+          .string()
+          .nullable()
+          .describe("The suggestion current when the decision was made"),
+        matchesSuggestion: zod
+          .boolean()
+          .nullable()
+          .describe("Settled only, with a suggestion present; null otherwise"),
+        note: zod.string(),
+        decidedAt: zod.string(),
+      })
+      .describe("The researcher's decision on one review item. A record only."),
+  ),
+  skipped: zod
+    .array(zod.string())
+    .describe("useSuggestion only, items with no current suggestion"),
+});
+
+/**
+ * @summary Clear the caller's decisions (all of them, or those for refs)
+ */
+export const ClearHarmonizeDecisionsParams = zod.object({
+  jobId: zod.coerce.string(),
+});
+
+export const clearHarmonizeDecisionsBodyRefsMax = 500;
+
+export const ClearHarmonizeDecisionsBody = zod.object({
+  refs: zod
+    .array(zod.string())
+    .max(clearHarmonizeDecisionsBodyRefsMax)
+    .nullish()
+    .describe("Absent or null clears all of the caller's decisions on the run"),
+});
+
+export const ClearHarmonizeDecisionsResponse = zod.object({
+  jobId: zod.string(),
+  decisions: zod.array(
+    zod
+      .object({
+        ref: zod.string(),
+        status: zod.enum(["settled", "send_to_expert", "left"]),
+        answer: zod.string().nullable(),
+        suggestionId: zod
+          .string()
+          .nullable()
+          .describe("The suggestion current when the decision was made"),
+        matchesSuggestion: zod
+          .boolean()
+          .nullable()
+          .describe("Settled only, with a suggestion present; null otherwise"),
+        note: zod.string(),
+        decidedAt: zod.string(),
+      })
+      .describe("The researcher's decision on one review item. A record only."),
+  ),
+});
