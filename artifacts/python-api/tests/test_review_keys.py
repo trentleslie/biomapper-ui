@@ -178,3 +178,28 @@ def test_canary_key_is_never_written(client, tmp_path, monkeypatch, caplog, mode
     _assert_no_canary("database", _all_bytes(tmp_path))
     _assert_no_canary("harmonize home", _all_bytes(Path(harmonize_storage.HARMONIZE_HOME)))
     _assert_no_canary("provider request bodies", str([s["body"] for s in stub.seen]))
+
+
+@pytest.mark.parametrize("prefix", ["", providers.SCRIPTED_REJECT_PREFIX,
+                                    providers.SCRIPTED_PROVIDER_ERROR_PREFIX])
+def test_canary_key_is_never_written_by_the_scripted_provider(client, tmp_path, monkeypatch,
+                                                               caplog, prefix):
+    from tests.review_fixtures import write_plan
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv(providers.SCRIPTED_PLAN_ENV, str(write_plan(tmp_path / "plan.json")))
+    job = build_example(client)
+    key = prefix + CANARY
+    status, body = run_assistant(client, job, {"provider": "scripted"}, key=key)
+    assert status == 200
+    events = parse_sse(body)
+    assert events[-1][1]["reason"] == ("finished" if not prefix else "error")
+    for k in (key, CANARY):
+        for frag in (k, k[:12], k[-12:], k[6:18]):
+            for where, data in (("stream", body),
+                                ("logs", "\n".join(f"{r.getMessage()} {r.exc_text or ''}"
+                                                   for r in caplog.records)),
+                                ("database", _all_bytes(tmp_path).decode("utf-8", "replace")),
+                                ("harmonize home", _all_bytes(Path(harmonize_storage.HARMONIZE_HOME))
+                                 .decode("utf-8", "replace"))):
+                assert frag not in data, f"key fragment {frag!r} found in {where}"

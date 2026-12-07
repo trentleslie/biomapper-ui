@@ -183,7 +183,7 @@ async def start_assistant_run(
     except providers.AssistantSetupError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     key = (x_provider_key or "").strip()
-    if provider != providers.SCRIPTED and not key:
+    if not key:
         raise HTTPException(status_code=400, detail="An API key is required to run the assistant.")
     user_id, run = await _review_run(job_id, x_clerk_user_id)
 
@@ -191,7 +191,8 @@ async def start_assistant_run(
         if provider == providers.SCRIPTED:
             from services.scripted_model import load_plan, scripted_model
 
-            return scripted_model(load_plan(os.environ[providers.SCRIPTED_PLAN_ENV]))
+            return scripted_model(load_plan(os.environ[providers.SCRIPTED_PLAN_ENV]),
+                                  key_mode=providers.scripted_key_mode(key))
         return providers.build_model(provider, model, key)
 
     try:

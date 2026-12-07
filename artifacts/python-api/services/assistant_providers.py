@@ -58,7 +58,28 @@ _SCRIPTED_ENTRY = {"label": "Scripted model (test harness)", "models": [
     {"id": "scripted-v1", "label": "Scripted model"}]}
 
 # What a key looks like to each provider: only used for the UI hint, never for validation.
-KEY_HINTS = {"anthropic": "sk-ant-…", "openai": "sk-…", "gemini": "AIza…", "openrouter": "sk-or-…"}
+KEY_HINTS = {"anthropic": "sk-ant-…", "openai": "sk-…", "gemini": "AIza…", "openrouter": "sk-or-…",
+             SCRIPTED: "scripted-…"}
+
+# Harness only: the scripted provider takes a key like a real one, so a browser walk can exercise
+# every key path offline with dummy strings. A key starting with SCRIPTED_REJECT_PREFIX is rejected
+# by the "provider" on its first request (HTTP 401, the same path and fixed message as a real bad
+# key); one starting with SCRIPTED_PROVIDER_ERROR_PREFIX fails with HTTP 500 after a few items
+# have a suggestion; any other non-empty key works. The key itself never reaches the model.
+SCRIPTED_REJECT_PREFIX = "scripted-reject-"
+SCRIPTED_PROVIDER_ERROR_PREFIX = "scripted-provider-error-"
+
+
+def scripted_key_mode(api_key: str | None) -> str:
+    """``reject``, ``provider_error`` or ``ok`` for a scripted-provider key (never the key)."""
+    k = (api_key or "").strip()
+    if not k:
+        raise AssistantSetupError("An API key is required to run the assistant.")
+    if k.startswith(SCRIPTED_REJECT_PREFIX):
+        return "reject"
+    if k.startswith(SCRIPTED_PROVIDER_ERROR_PREFIX):
+        return "provider_error"
+    return "ok"
 
 
 class AssistantSetupError(ValueError):
@@ -81,7 +102,7 @@ def provider_list() -> list[dict[str, Any]]:
     out = []
     for pid, entry in provider_table().items():
         out.append({
-            "id": pid, "label": entry["label"], "needsKey": pid != SCRIPTED,
+            "id": pid, "label": entry["label"], "needsKey": True,
             "keyHint": KEY_HINTS.get(pid, ""), "defaultModel": entry["models"][0]["id"],
             "models": [dict(m) for m in entry["models"]],
         })

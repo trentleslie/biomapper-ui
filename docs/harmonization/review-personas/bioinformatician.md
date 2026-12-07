@@ -13,7 +13,7 @@ Review a large harmonization run with the AI assistant: deal with the links whos
 ## Your files
 
 - Your finished run is the two-cohort run of `invented_large_a` and `invented_large_b` (the large example, `review_large`). It is already in your list of harmonization runs.
-- Your API key for the assistant is `KEY_1` (the controller fills it in). It is a dummy string for this test, not a real credential; the test model accepts it.
+- Your API key for the assistant is `scripted-ravi-consortium`, for the provider named "Scripted model (test harness)". It is a dummy string for this test, not a real credential.
 
 ## How you work
 

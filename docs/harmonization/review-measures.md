@@ -5,7 +5,8 @@ For the controller and judges (design section 9.4). Personas never see this file
 ## Setup per session
 
 - A fresh stack slot with the scripted model (`BIOMAPPER_REVIEW_SCRIPTED_PLAN` set to the plan outside the repository) and the persona's example run built with `POST /api/harmonize/example`. A fresh slot means no suggestions and no decisions on the run.
-- Fill in the brief's placeholders: `KEY_1` and `KEY_2` (dummy strings; for the first-timer, `KEY_1` must be rejected and `KEY_2` accepted), and the presenter's `ITEM_1` to `ITEM_3` from the answer key (one of the three carries a planted wrong pick).
+- Keys are written in the briefs: dummy strings for the scripted provider. The first-timer's first key starts `scripted-reject-`, so it is rejected exactly as a real provider rejects a key; every other brief key works. (`scripted-provider-error-` keys, which fail partway, are for the gate walk, not the personas.)
+- Fill in the presenter's `ITEM_1` to `ITEM_3` from the answer key (one of the three carries a planted wrong pick).
 - Presenter only: before the session, run the assistant over the whole small example and record decisions on some items as the colleague would, so that the three named items have a suggestion and some have a decision. Record what was set up; it fixes the known answers below.
 - Limits per session: 25 minutes and 150 browser commands.
 

@@ -1735,7 +1735,7 @@ export const ExportHarmonizeRunResponse = zod.array(
 );
 
 /**
- * The four providers (anthropic, openai, gemini, openrouter) and their current models; the first model of each is its default. There is no endpoint field anywhere: provider URLs are fixed on the server. A test harness may add provider "scripted" (needsKey false); it is never present in a real deployment.
+ * The four providers (anthropic, openai, gemini, openrouter) and their current models; the first model of each is its default. There is no endpoint field anywhere: provider URLs are fixed on the server. A test harness may add provider "scripted" (it takes a dummy key like a real provider); it is never present in a real deployment.
  * @summary The review assistant's providers and models (a server-side list)
  */
 export const ListHarmonizeAssistantProvidersResponse = zod.object({
@@ -1779,7 +1779,7 @@ export const StartHarmonizeAssistantRunHeader = zod.object({
     .string()
     .optional()
     .describe(
-      'The researcher\'s API key for the chosen provider. Required for every provider except the harness-only \"scripted\" one. Held in memory for one run only.',
+      'The researcher\'s API key for the chosen provider. Required for every provider, the harness-only \"scripted\" one included. Held in memory for one run only.',
     ),
 });
 

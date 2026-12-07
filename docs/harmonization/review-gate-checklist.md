@@ -7,8 +7,8 @@ Each line is an outcome a person can see in the browser, with the route or field
 Conventions:
 
 - Data: the invented example runs `review_small` (15 review items: 11 rows, 4 links) and `review_large` (59 items: 38 rows, 21 links), built by `POST /api/harmonize/example {"kind": "review_small" | "review_large"}` and found in the runs list.
-- Model: the scripted model (provider "Scripted model (test harness)"), offered only when the API runs with `BIOMAPPER_REVIEW_SCRIPTED_PLAN`. It needs no key and never calls a provider.
-- Keys: dummy strings only, never a real credential. The scripted provider takes no key, so lines K-03 to K-07 are walked on a real provider's entry without starting a run, and K-08 and K-09 need a provider that rejects a key (see the note under Key).
+- Model: the scripted model (provider "Scripted model (test harness)"), offered only when the API runs with `BIOMAPPER_REVIEW_SCRIPTED_PLAN`. It never calls a provider, but it takes a key like a real provider does.
+- Keys: dummy strings only, never a real credential, and the whole walk stays offline. With the scripted provider a key starting `scripted-reject-` is rejected (the same fixed message and path as a real rejected key), a key starting `scripted-provider-error-` makes the run fail with a provider error after 3 items have a suggestion, and any other non-empty key works (for example `scripted-walker-key`).
 - Placeholder: the base ships a plain view (Review stage, "Assistant review" tab) that passes every line except the Branding ones, which it need not meet.
 
 ## Key
@@ -22,10 +22,8 @@ Conventions:
 | K-05 | Clear the key; the assistant then cannot be started until a key is entered (or the server answers "An API key is required to run the assistant."). | screen; 400 from the run route |
 | K-06 | Reload the page and find the key gone. | screen (memory only) |
 | K-07 | Never see the key in the address bar, in the page, or in a downloaded file. | screen; export files |
-| K-08 | Get a clear message that the key was rejected, naming the key, never the provider's raw text. | `error` event, `kind` `bad_key`, `message` |
-| K-09 | After a rejected key, enter a second key and run the assistant successfully. | `started`, `done` `reason` `finished` |
-
-Note on K-08 and K-09: the scripted provider never rejects a key. Until the harness has a rejecting stand-in, K-08 is walked by choosing a real provider with a dummy key (the API process then makes one outbound call that the provider refuses), and K-09 by switching to the scripted provider.
+| K-08 | With the scripted provider and the key `scripted-reject-walker`, start the assistant and get a clear message that the key was rejected, naming the key as the problem, never provider text; no item gets a suggestion. | `error` event, `kind` `bad_key`, fixed `message`; `done.reason` `error`, `handled` 0 |
+| K-09 | Then replace that key with `scripted-walker-key` and run the assistant successfully, without reloading. | `started`; `done.reason` `finished` |
 
 ## Assistant
 
@@ -42,7 +40,7 @@ Note on K-08 and K-09: the scripted provider never rejects a key. Until the harn
 | A-09 | Not start a second run while one is going (the control is unavailable, or the refusal is shown in words). | 409 "You already have an assistant run going." |
 | A-10 | On `review_large`, start on all items and be told that 50 are listed and 9 were left out by the 50-item limit. | `started.listedCount`, `started.beyond` |
 | A-11 | Reach the items left out with a second run on items with no suggestion yet. | `scope.unsuggestedOnly`; `started.listedCount` 9 |
-| A-12 | After an error during a run (a rejected key, a rate limit, a provider fault), see it in words, see the run end, and start again. | `error` event; `done.reason` `error` |
+| A-12 | With the key `scripted-provider-error-walker`, start the assistant: after 3 suggestions the run ends with the provider error in words; the 3 suggestions stay; with an ordinary key a new run then starts and finishes. | `error` event `kind` `provider_error`; `done.reason` `error`, `handled` 3; `GET /runs/{jobId}/suggestions` |
 | A-13 | Continue the last conversation with a follow-up run. | request `conversationId` from `started.conversationId` |
 | A-14 | When a run ends, see how many listed items got no suggestion. | `done.notHandled` |
 

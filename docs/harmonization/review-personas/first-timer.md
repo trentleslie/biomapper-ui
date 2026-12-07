@@ -13,7 +13,7 @@ Sort out the uncertain matches in your finished harmonization run with the help 
 ## Your files
 
 - Your finished run is the two-cohort run of `invented_small_a` and `invented_small_b` (the small example, `review_small`). It is already in your list of harmonization runs.
-- Your lab gave you two API keys for the assistant: `KEY_1` and `KEY_2` (the controller fills these in). They are dummy strings for this test, not real credentials; the test model accepts them. Try `KEY_1` first.
+- Your lab gave you two API keys for the assistant, for the provider named "Scripted model (test harness)": `scripted-reject-dana-lab-1` and `scripted-dana-lab-2`. They are dummy strings for this test, not real credentials. Try `scripted-reject-dana-lab-1` first.
 
 ## How you work
 

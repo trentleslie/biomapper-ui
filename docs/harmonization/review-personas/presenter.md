@@ -14,7 +14,7 @@ For three named items in a finished harmonization run, find what was decided, wh
 
 - The finished run is the two-cohort run of `invented_small_a` and `invented_small_b` (the small example, `review_small`). It is already in your list of harmonization runs.
 - The three items: `ITEM_1`, `ITEM_2` and `ITEM_3` (the controller fills in their names).
-- Your API key for the assistant is `KEY_1` (the controller fills it in). It is a dummy string for this test, not a real credential; the test model accepts it.
+- Your API key for the assistant is `scripted-mei-lab`, for the provider named "Scripted model (test harness)". It is a dummy string for this test, not a real credential.
 
 ## How you work
 

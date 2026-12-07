@@ -15,6 +15,8 @@ U2 = {"x-clerk-user-id": "user-2"}
 # Fake strings only: never a real key.
 CANARY = "sk-FAKE-canary-7f3a9c1e5b2d4086NOTAREALKEY"
 ENV_CANARY = "sk-ENV-CANARY-must-never-be-sent-000000000000"
+# The scripted provider takes a key like a real one (dummy strings; prefixes in assistant_providers).
+SCRIPTED_KEY = "scripted-ok-dummy-key"
 KEY_ENV_VARS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY",
                 "GOOGLE_API_KEY")
 
@@ -57,6 +59,8 @@ def parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
 def run_assistant(client: TestClient, job_id: str, body: dict[str, Any], headers=U1,
                   key: str | None = None) -> tuple[int, str]:
     h = dict(headers)
+    if key is None and body.get("provider") == "scripted":
+        key = SCRIPTED_KEY
     if key is not None:
         h["x-provider-key"] = key
     with client.stream("POST", f"/harmonize/runs/{job_id}/assistant/runs", json=body,

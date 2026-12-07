@@ -2885,7 +2885,7 @@ export function useExportHarmonizeRun<
 }
 
 /**
- * The four providers (anthropic, openai, gemini, openrouter) and their current models; the first model of each is its default. There is no endpoint field anywhere: provider URLs are fixed on the server. A test harness may add provider "scripted" (needsKey false); it is never present in a real deployment.
+ * The four providers (anthropic, openai, gemini, openrouter) and their current models; the first model of each is its default. There is no endpoint field anywhere: provider URLs are fixed on the server. A test harness may add provider "scripted" (it takes a dummy key like a real provider); it is never present in a real deployment.
  * @summary The review assistant's providers and models (a server-side list)
  */
 export const getListHarmonizeAssistantProvidersUrl = () => {

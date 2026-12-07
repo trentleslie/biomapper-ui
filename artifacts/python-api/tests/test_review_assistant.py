@@ -25,6 +25,7 @@ from services.assistant import (
 )
 from services.review_server import review_client, run_root
 from tests.review_fixtures import (
+    SCRIPTED_KEY,
     U1,
     U2,
     build_example,
@@ -35,6 +36,7 @@ from tests.review_fixtures import (
 )
 
 pytestmark = pytest.mark.real_harmonize
+SU1 = {**U1, "x-provider-key": SCRIPTED_KEY}
 
 
 @pytest.fixture
@@ -166,7 +168,7 @@ def test_stop_route_ends_the_run_and_keeps_suggestions(client, tmp_path, monkeyp
     job = build_example(client)
     events = []
     with client.stream("POST", f"/harmonize/runs/{job}/assistant/runs",
-                       json={"provider": "scripted"}, headers=U1) as s:
+                       json={"provider": "scripted"}, headers=SU1) as s:
         buf = ""
         stopped = False
         for chunk in s.iter_text():
@@ -189,7 +191,7 @@ def test_closing_the_stream_cancels_the_run(client, tmp_path, monkeypatch):
     _paced(tmp_path, monkeypatch, pace=0.3)
     job = build_example(client)
     with client.stream("POST", f"/harmonize/runs/{job}/assistant/runs",
-                       json={"provider": "scripted"}, headers=U1) as s:
+                       json={"provider": "scripted"}, headers=SU1) as s:
         for chunk in s.iter_text():
             if "event: started" in chunk:
                 break
@@ -204,7 +206,7 @@ def test_one_run_per_user(client, tmp_path, monkeypatch):
     _paced(tmp_path, monkeypatch)
     job = build_example(client)
     with client.stream("POST", f"/harmonize/runs/{job}/assistant/runs",
-                       json={"provider": "scripted"}, headers=U1) as s:
+                       json={"provider": "scripted"}, headers=SU1) as s:
         chunks = s.iter_text()
         while "event: started" not in next(chunks):
             pass
@@ -327,3 +329,50 @@ async def test_tool_allow_list_and_reference_limits(client):
     sugg = client.get(f"/harmonize/runs/{job_a}/suggestions", headers=U1).json()["suggestions"]
     assert [s["ref"] for s in sugg] == [listed_row.ref]
     assert runs  # both runs are the caller's
+
+
+# ---------------------------------------------------------------------------
+# The scripted provider takes a key like a real provider (harness only)
+# ---------------------------------------------------------------------------
+
+
+def test_scripted_provider_needs_a_key(client):
+    job = build_example(client)
+    ids = {p["id"]: p for p in client.get("/harmonize/assistant/providers", headers=U1).json()["providers"]}
+    assert ids["scripted"]["needsKey"] is True
+    for key in ("", "   "):
+        status, body = run_assistant(client, job, {"provider": "scripted"}, key=key)
+        assert status == 400 and "An API key is required" in body
+
+
+def test_scripted_reject_key_is_a_bad_key_before_any_item(client):
+    job = build_example(client)
+    status, body = run_assistant(client, job, {"provider": "scripted"},
+                                 key=assistant_providers.SCRIPTED_REJECT_PREFIX + "dummy-1")
+    assert status == 200
+    events = parse_sse(body)
+    err = next(d for e, d in events if e == "error")
+    assert err == {"kind": "bad_key", "message": assistant_providers.FIXED_MESSAGES["bad_key"]}
+    assert not any(e in ("suggestion", "tool_call") for e, _ in events)
+    assert events[-1] == ("done", {"reason": "error", "handled": 0,
+                                   "listed": events[-1][1]["listed"],
+                                   "notHandled": events[-1][1]["listed"]})
+
+
+def test_scripted_provider_error_key_fails_partway_and_keeps_suggestions(client):
+    from services.scripted_model import PROVIDER_ERROR_AFTER
+
+    job = build_example(client)
+    status, body = run_assistant(client, job, {"provider": "scripted"},
+                                 key=assistant_providers.SCRIPTED_PROVIDER_ERROR_PREFIX + "dummy-2")
+    assert status == 200
+    events = parse_sse(body)
+    assert sum(1 for e, _ in events if e == "suggestion") == PROVIDER_ERROR_AFTER
+    err = next(d for e, d in events if e == "error")
+    assert err["kind"] == "provider_error" and "HTTP 500" in err["message"]
+    assert events[-1][1]["reason"] == "error" and events[-1][1]["handled"] == PROVIDER_ERROR_AFTER
+    kept = client.get(f"/harmonize/runs/{job}/suggestions", headers=U1).json()["suggestions"]
+    assert len(kept) == PROVIDER_ERROR_AFTER
+    # A second run with an ordinary key works.
+    status, body = run_assistant(client, job, {"provider": "scripted"}, key="any-other-dummy")
+    assert parse_sse(body)[-1][1]["reason"] == "finished"

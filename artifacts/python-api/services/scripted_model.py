@@ -32,12 +32,15 @@ from pathlib import Path
 from typing import Any
 
 from pydantic_ai import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from services.review_server import JOB_MARKER, LISTED_MARKER
 
 DEFAULT_PACE_S = 0.5
+# key_mode "provider_error": the stand-in provider fails after this many items have a suggestion.
+PROVIDER_ERROR_AFTER = 3
 
 
 def load_plan(path: str | Path) -> dict[str, Any]:
@@ -122,11 +125,19 @@ def truthful_pick(item: dict[str, Any], detail: Any, cands: Any) -> tuple[str, s
     return "none", "No stored candidates could be read for this item."
 
 
-def scripted_model(plan: dict[str, Any]) -> FunctionModel:
+def scripted_model(plan: dict[str, Any], key_mode: str = "ok") -> FunctionModel:
+    """``key_mode`` (from :func:`services.assistant_providers.scripted_key_mode`, never the key):
+    ``reject`` fails the first request as a provider rejecting the key (HTTP 401);
+    ``provider_error`` fails with HTTP 500 once :data:`PROVIDER_ERROR_AFTER` items have a
+    suggestion. Both raise the same exception a real provider client raises, so the run takes the
+    same error path (fixed message, ``error`` event, ``done`` with reason ``error``)."""
     pace = float(plan.get("paceSeconds", DEFAULT_PACE_S))
 
     async def step(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         await asyncio.sleep(pace)
+        if key_mode == "reject":
+            raise ModelHTTPError(status_code=401, model_name="scripted-v1",
+                                 body={"error": {"message": "Invalid API key."}})
         start, prompt = _latest_prompt(messages)
         job_id, listed = _parse_prompt(prompt)
         called: set[str] = set()
@@ -150,6 +161,9 @@ def scripted_model(plan: dict[str, Any]) -> FunctionModel:
                 return ModelResponse(parts=[ToolCallPart(
                     "get_candidates", {"refs": [item["ref"]], "n": 10}, tool_call_id=c)])
             if r not in called:
+                if key_mode == "provider_error" and done >= PROVIDER_ERROR_AFTER:
+                    raise ModelHTTPError(status_code=500, model_name="scripted-v1",
+                                         body={"error": {"message": "Internal server error."}})
                 o = _override(plan, item)
                 if o is not None:
                     choice, reason = str(o["choice"]), str(o["reason"])
