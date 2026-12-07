@@ -1,0 +1,63 @@
+id	name	hmdb	kegg
+la001	Glucose	HMDB0000122	
+la002	Lactate	HMDB0000190	
+la003	Citrate	HMDB0000094	
+la004	Alanine	HMDB0000161	
+la005	Urea	HMDB0000294	
+la006	Glycine	HMDB0000123	
+la007	Pyruvate	HMDB0000243	
+la008	Succinate	HMDB0000254	
+la009	Glutamate	HMDB0000148	
+la010	Proline	HMDB0000162	
+la011	Histidine	HMDB0000177	
+la012	Phenylalanine	HMDB0000159	
+la013	Tyrosine	HMDB0000158	
+la014	Methionine	HMDB0000696	
+la015	Ornithine	HMDB0000214	
+la016	Carnitine	HMDB0000062	
+la017	Choline	HMDB0000097	
+la018	Betaine	HMDB0000043	
+la019	Hypoxanthine	HMDB0000157	
+la020	Xanthine	HMDB0000292	
+la021	Creatinine	HMDB0000562	
+la022	Creatinine	HMDB0000562	
+la023	Cholesterol	HMDB0000067	
+la024	Cholesterol	HMDB0000067	
+la025	Glutamine	HMDB0000641	
+la026	Glutamine	HMDB0000641	
+la027	Tryptophan	HMDB0000929	
+la028	Tryptophan	HMDB0000929	
+la029	Cortisol	HMDB0000063	
+la030	Cortisol	HMDB0000063	
+la031	Uric acid	HMDB0000289	
+la032	Uric acid	HMDB0000289	
+la033	Serine	HMDB0000187	
+la034	Serine	HMDB0000187	
+la035	Valine	HMDB0000883	
+la036	Valine	HMDB0000883	
+la037	Leucine	HMDB0000687	
+la038	Leucine	HMDB0000687	
+la039	Vitamin B		
+la040	Vitamin E		
+la041	Sugar alcohol		
+la042	Bile acid		
+la043	Omega-3		
+la044	Omega-6		
+la045	Ketone bodies		
+la046	Branched-chain amino acids		
+la047	Sphingolipids		
+la048	Ceramides		
+la049	Steroid hormones		
+la050	Short-chain fatty acids		
+la051	Aromatic amino acids		
+la052	Polyphenols		
+la053	Catecholamines		
+la054	Purines		
+la055	Plasmalogens		
+la056	Glucocorticoids		
+la057	Eicosanoids		
+la058	Carotenoids		
+la059	Taurine	HMDB0000251	C00031
+la060	Tryptophan	HMDB0000929	C00078
+la061	###		
+la062	---		

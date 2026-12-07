@@ -1,0 +1,19 @@
+id	name	hmdb	kegg
+sa01	Glucose	HMDB0000122	C00031
+sa02	Lactate	HMDB0000190	
+sa03	Citrate	HMDB0000094	
+sa04	Alanine	HMDB0000161	
+sa05	Creatinine	HMDB0000562	
+sa06	Creatinine	HMDB0000562	
+sa07	Urea	HMDB0000294	
+sa08	Glycine	HMDB0000123	
+sa09	Cholesterol	HMDB0000067	
+sa10	Cholesterol	HMDB0000067	
+sa11	Vitamin B		
+sa12	Sugar alcohol		
+sa13	Bile acid		
+sa14	Omega-3		
+sa15	Ketone bodies		
+sa16	Branched-chain amino acids		
+sa17	Taurine	HMDB0000251	C00031
+sa18	###		

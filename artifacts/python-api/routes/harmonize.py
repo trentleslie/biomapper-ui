@@ -40,7 +40,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from biomapper.harmonize import harmonize
-from biomapper.jobs import FINISHED_STATES, CohortSpec, HarmonizeStatus, JobError, ReviewItemsPage
+from biomapper.jobs import (
+    FINISHED_STATES,
+    CohortSpec,
+    HarmonizeJobs,
+    HarmonizeStatus,
+    JobError,
+    ReviewItemsPage,
+)
 from biomapper.many_cohorts import MATRIX_FIXED_HEADER
 from biomapper.mcp.config import ServerConfig
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Response, UploadFile
@@ -68,6 +75,12 @@ from services.harmonize_offline import (
     harmonize_finished_jobs,
     is_stale_row,
 )
+from services.review_examples import (
+    REVIEW_EXAMPLES,
+    ExampleBuildError,
+    build_example_run,
+)
+from services.review_examples import load_spec as load_review_spec
 from services.harmonize_storage import (
     MAX_COHORT_BYTES,
     CohortFileError,
@@ -142,7 +155,9 @@ class ManySpec(_CamelModel):
 
 
 class ExampleRequest(_CamelModel):
-    kind: Literal["two_cohort", "many_cohort"]
+    # review_small and review_large are the invented review examples: built to the end offline
+    # by the job runner from recorded engine responses (services.review_examples).
+    kind: Literal["two_cohort", "many_cohort", "review_small", "review_large"]
 
 
 class FromJobsRequest(_CamelModel):
@@ -573,6 +588,8 @@ async def submit_example(
     ``/cohorts`` spec (``two_cohort``, files ``a.tsv`` and ``b.tsv``) or the ``/many`` spec
     (``many_cohort``, one ``<label>.tsv`` per cohort)."""
     user_id = _require_user(x_clerk_user_id)
+    if body.kind in REVIEW_EXAMPLES:
+        return await _submit_review_example(body.kind, user_id)
     example = EXAMPLES_DIR / body.kind
     spec_path = example / "spec.json"
     if not spec_path.is_file():
@@ -596,6 +613,39 @@ async def submit_example(
         [(cohort, path.name, path.read_bytes()) for cohort, path in zip(cohorts, files)],
         remap_all=remap_all,
     )
+
+
+async def _submit_review_example(kind: str, user_id: str) -> dict[str, Any]:
+    """Build an invented review example to the end, offline, and record it as the caller's run.
+
+    It runs on the job runner's own home (needed so the review tools answer on it), so it is
+    refused when the replay backend is in use.
+    """
+    backend = get_backend()
+    if not isinstance(backend, HarmonizeJobs):
+        raise HTTPException(status_code=409, detail="The review examples need the harmonization "
+                                                    "job runner, which is not running here.")
+    spec = load_review_spec(kind)
+    upload_id, run_dir = new_run_dir()
+    try:
+        status = await build_example_run(kind, home=harmonize_storage.jobs_home(),
+                                         runs_root=runs_root(), run_dir=run_dir)
+    except Exception as exc:
+        _remove_quietly(run_dir)
+        if isinstance(exc, ExampleBuildError):
+            raise HTTPException(status_code=500, detail=str(exc)) from None
+        if isinstance(exc, JobError):
+            raise _job_error(exc) from None
+        raise
+    run = {"job_id": status.job_id, "user_id": user_id, "kind": KIND_TWO,
+           "labels": [spec["a"]["label"], spec["b"]["label"]], "entity": spec["entity"],
+           "upload_id": upload_id, "created_at": _now_utc()}
+    try:
+        await database.insert_harmonize_run(**run)
+    except Exception:
+        _remove_quietly(run_dir)
+        raise
+    return _run_json(await backend.status(status.job_id), run)
 
 
 async def _finished_mapping_job(job_id: str, user_id: str) -> dict[str, Any]:
@@ -965,6 +1015,49 @@ async def reset_flags(
 # ---------------------------------------------------------------------------
 
 SKIPPED_ONE_SIDED_HEADER = "X-Harmonize-Skipped-One-Sided"
+# The review items with the assistant's current suggestion and the caller's decision
+# (services.review_records). Separate from TABLES: those five are built from report.json alone.
+REVIEW_ITEMS_TABLE = "review_items"
+
+
+async def _export_review_items(run: dict[str, Any], user_id: str, fmt: str) -> Response:
+    """One row per review item, in impact order. ``assistant_*`` columns are the assistant's
+    suggestion (never BioMapper's resolution); ``decision_*`` columns are the caller's own. A
+    harmonize_results run has no review items: header only."""
+    from services.review_records import (
+        REVIEW_ITEMS_COLUMNS,
+        current_suggestions,
+        review_item_rows,
+    )
+
+    job_id = run["job_id"]
+    items: list[dict[str, Any]] = []
+    details: dict[str, dict[str, Any]] = {}
+    report: dict[str, Any] = {"kind": run["kind"], "labels": run["labels"]}
+    if not _is_results(run):
+        backend = get_backend()
+        try:
+            offset: int | None = 0
+            while offset is not None:
+                page = backend.review_items(job_id, offset=offset, limit=50)
+                items += [i.model_dump(mode="json") for i in page.items]
+                offset = page.next_offset
+            for it in items:
+                details[it["ref"]] = backend.review_item(job_id, it["ref"]).model_dump(mode="json")
+                if it["kind"] == "row":
+                    it["superseding_ref"] = (details[it["ref"]].get("row") or {}).get(
+                        "superseding_ref")
+            report = backend.load_report(job_id)
+        except JobError as exc:
+            raise await _finished_or_409(backend, job_id, exc) from None
+    suggestions = await run_in_threadpool(current_suggestions, items) if items else {}
+    authors = await database.list_assistant_suggestions(job_id)
+    decisions = await database.list_review_decisions(job_id, user_id)
+    rows = review_item_rows(items, details, suggestions, authors, decisions)
+    body, media_type = render(REVIEW_ITEMS_COLUMNS, scrub(rows), fmt)
+    filename = export_filename(report, REVIEW_ITEMS_TABLE, fmt)
+    return Response(content=body, media_type=media_type,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.get("/runs/{job_id}/export")
@@ -982,12 +1075,15 @@ async def export_run(
     """
     user_id = _require_user(x_clerk_user_id)
     run = await _owned_run(job_id, user_id)
-    if table not in TABLES:
+    if table not in TABLES and table != REVIEW_ITEMS_TABLE:
         raise HTTPException(status_code=400,
-                            detail=f"Unknown table '{table}'. Tables: {', '.join(TABLES)}.")
+                            detail=f"Unknown table '{table}'. Tables: "
+                                   f"{', '.join([*TABLES, REVIEW_ITEMS_TABLE])}.")
     if fmt not in FORMATS:
         raise HTTPException(status_code=400,
                             detail=f"Unknown format '{fmt}'. Formats: {', '.join(FORMATS)}.")
+    if table == REVIEW_ITEMS_TABLE:
+        return await _export_review_items(run, user_id, fmt)
     if table == "eitl_pairs" and fmt not in EITL_FORMATS:
         raise HTTPException(status_code=400,
                             detail="The EITL pairs file is CSV or JSON: the expert-in-the-loop "
