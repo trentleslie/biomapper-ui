@@ -7,6 +7,7 @@ import { errorMessage, plural, type Json } from "@/lib/harmonize";
 import { ErrorPanel, LoadingBlock } from "./common";
 import { FlagItemsView } from "./FlagItems";
 import { ArmResultsView, ReviewQueueView, SummaryView } from "./ReviewSummary";
+import { AssistantReview } from "./review/AssistantReview";
 import { stageHref } from "./StageRail";
 
 const VIEWS = [
@@ -14,6 +15,7 @@ const VIEWS = [
   { id: "results", label: "Results by arm" },
   { id: "flags", label: "Flag items" },
   { id: "queue", label: "Review queue" },
+  { id: "assistant", label: "Assistant review" },
 ] as const;
 type View = (typeof VIEWS)[number]["id"];
 
@@ -49,6 +51,10 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
         {view === "flags" ? (
           <TabsContent value="flags" className="mt-4">
             <FlagItemsView jobId={run.jobId} kind={run.kind} />
+          </TabsContent>
+        ) : view === "assistant" ? (
+          <TabsContent value="assistant" className="mt-4">
+            <AssistantReview run={run} />
           </TabsContent>
         ) : reportQuery.isLoading ? (
           <div className="mt-4">
