@@ -4,3 +4,16 @@ biomapper>=1.9.0
 python-dotenv>=1.0.0
 aiosqlite>=0.20.0
 python-multipart>=0.0.18
+# Review assistant (issues #44-#47). Exact pins (must-not M11); this set installs together with
+# biomapper 1.9.0 (spike #43). Gemini is reached through its OpenAI-compatible endpoint, so no
+# google extra (google-genai needs httpx>=0.28.1, which biomapper 1.9.0 excludes).
+pydantic-ai-slim[mcp,anthropic,openai,openrouter]==2.79.0
+mcp==2.3.0
+# The SDKs and HTTP stack that hold and send the researcher's key, pinned exactly (security
+# review S3): a newer SDK could change environment fallback or logging, which M1/M2 rest on.
+anthropic==2.17.0
+openai==3.65.0
+httpx2==2.18.0
+httpcore2==2.18.0
+fastmcp-slim==4.2.5
+pydantic-graph==2.79.0

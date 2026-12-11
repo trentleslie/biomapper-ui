@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from routes import health, map as map_router, demo as demo_router, discovery as discovery_router, feedback as feedback_router, flags as flags_router, jobs as jobs_router, benchmark as benchmark_router, harmonize as harmonize_router
+from routes import health, map as map_router, demo as demo_router, discovery as discovery_router, feedback as feedback_router, flags as flags_router, jobs as jobs_router, benchmark as benchmark_router, harmonize as harmonize_router, harmonize_review as harmonize_review_router
 from services.database import database
 from services.feedback_store import feedback_store
 from services.harmonize_backend import make_backend
@@ -33,6 +33,10 @@ logger.info("biomapper base_url: %s", _resolved_base_url or "default")
 
 @asynccontextmanager
 async def lifespan(app):
+    from services.assistant_providers import startup_warning
+
+    if (warning := startup_warning()) is not None:
+        logger.warning(warning)
     await database.initialize()
     await database.recover_stale_jobs()
     await database.recover_stale_benchmark_runs()
@@ -65,6 +69,7 @@ app.include_router(flags_router.router, prefix="/flags")
 app.include_router(jobs_router.router, prefix="/jobs")
 app.include_router(benchmark_router.router, prefix="/benchmark")
 app.include_router(harmonize_router.router, prefix="/harmonize")
+app.include_router(harmonize_review_router.router, prefix="/harmonize")
 
 
 @app.exception_handler(RequestValidationError)

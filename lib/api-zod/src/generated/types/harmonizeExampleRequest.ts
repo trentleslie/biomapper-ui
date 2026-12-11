@@ -8,5 +8,6 @@
 import type { HarmonizeExampleRequestKind } from "./harmonizeExampleRequestKind";
 
 export interface HarmonizeExampleRequest {
+  /** review_small and review_large are invented runs for the review assistant (15 and 59 review items), built to the end offline on the job runner: the response is already complete. They need the job runner (409 with the replay backend). */
   kind: HarmonizeExampleRequestKind;
 }

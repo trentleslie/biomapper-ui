@@ -14,6 +14,7 @@ export const HarmonizeExportTable = {
   review: "review",
   unresolved: "unresolved",
   eitl_pairs: "eitl_pairs",
+  review_items: "review_items",
 } as const;
 
 export type HarmonizeExportFormat =
@@ -338,15 +339,21 @@ export interface HarmonizeManyBody {
   spec: string;
 }
 
+/**
+ * review_small and review_large are invented runs for the review assistant (15 and 59 review items), built to the end offline on the job runner: the response is already complete. They need the job runner (409 with the replay backend).
+ */
 export type HarmonizeExampleRequestKind =
   (typeof HarmonizeExampleRequestKind)[keyof typeof HarmonizeExampleRequestKind];
 
 export const HarmonizeExampleRequestKind = {
   two_cohort: "two_cohort",
   many_cohort: "many_cohort",
+  review_small: "review_small",
+  review_large: "review_large",
 } as const;
 
 export interface HarmonizeExampleRequest {
+  /** review_small and review_large are invented runs for the review assistant (15 and 59 review items), built to the end offline on the job runner: the response is already complete. They need the job runner (409 with the replay backend). */
   kind: HarmonizeExampleRequestKind;
 }
 
@@ -686,6 +693,347 @@ export interface HarmonizeReviewItemDetail {
   link?: HarmonizeLinkDetail | null;
   nextStep: string;
   note?: string;
+}
+
+export interface AssistantModel {
+  id: string;
+  label: string;
+}
+
+export interface AssistantProvider {
+  /** anthropic, openai, gemini, openrouter (or scripted in a test harness) */
+  id: string;
+  label: string;
+  needsKey: boolean;
+  /** What the provider's keys look like, for a placeholder only */
+  keyHint: string;
+  defaultModel: string;
+  models: AssistantModel[];
+}
+
+export interface AssistantProviderList {
+  providers: AssistantProvider[];
+  /** Most review items one assistant run lists (50) */
+  maxItems: number;
+  /** Longest researcher message (2000) */
+  maxMessageChars: number;
+}
+
+export type AssistantScopeKind =
+  | (typeof AssistantScopeKind)[keyof typeof AssistantScopeKind]
+  | null;
+
+export const AssistantScopeKind = {
+  row: "row",
+  link: "link",
+} as const;
+
+/**
+ * Either refs (at most 50) or a filter. The service resolves it to a fixed list of at most 50 items in impact order; started.beyond counts matching items left out.
+ */
+export interface AssistantScope {
+  /** @maxItems 50 */
+  refs?: string[] | null;
+  kind?: AssistantScopeKind;
+  /** Only items with no suggestion yet */
+  unsuggestedOnly?: boolean;
+}
+
+/**
+ * No endpoint, URL or key field: unknown fields are refused. The key goes in the x-provider-key header.
+ */
+export interface AssistantRunRequest {
+  provider: string;
+  /** A model id from the provider list; the provider's default when absent */
+  model?: string | null;
+  /**
+   * The researcher's instruction. It may set the order or ask for explanations; it cannot widen the tools or the list.
+   * @maxLength 2000
+   */
+  message?: string | null;
+  /** Continue a conversation (from a started event) of this user and run: kept in memory for 30 minutes and at most 20 turns */
+  conversationId?: string | null;
+  scope?: AssistantScope;
+}
+
+export interface AssistantStopResult {
+  assistantRunId: string;
+  stopping: boolean;
+}
+
+export type AssistantListedItemKind =
+  (typeof AssistantListedItemKind)[keyof typeof AssistantListedItemKind];
+
+export const AssistantListedItemKind = {
+  row: "row",
+  link: "link",
+} as const;
+
+export interface AssistantListedItem {
+  ref: string;
+  kind: AssistantListedItemKind;
+  /** Untrusted text from the cohort files (plain text) */
+  label: string;
+  evidence: string;
+  engineChoice: string | null;
+  /** 1-based place in the run's whole impact order */
+  position: number;
+}
+
+export interface AssistantStartedData {
+  /** For the stop route */
+  assistantRunId: string;
+  /** Name it in a follow-up request to continue the conversation */
+  conversationId: string;
+  turn: number;
+  provider: string;
+  model: string;
+  listed: AssistantListedItem[];
+  listedCount: number;
+  /** Matching items not in this run (the list stops at 50) */
+  beyond: number;
+}
+
+export type AssistantToolCallDataOutcome =
+  (typeof AssistantToolCallDataOutcome)[keyof typeof AssistantToolCallDataOutcome];
+
+export const AssistantToolCallDataOutcome = {
+  ok: "ok",
+  refused: "refused",
+  failed: "failed",
+} as const;
+
+/**
+ * One tool call by the model, after it ran or was refused
+ */
+export interface AssistantToolCallData {
+  tool: string;
+  refs: string[];
+  outcome: AssistantToolCallDataOutcome;
+  /** Why it was refused or failed (plain text); empty when ok */
+  message: string;
+}
+
+/**
+ * A suggestion the assistant recorded. It is the assistant's suggestion, never BioMapper's resolution and never the researcher's decision.
+ */
+export interface AssistantSuggestionData {
+  ref: string;
+  suggestionId: string;
+  /** A row's candidate CURIE, the engine's choice or none; a link's same, different or cannot_tell */
+  choice: string;
+  choiceSource: string;
+  /** Model output, at most 500 characters (plain text) */
+  reason: string;
+  provider: string;
+  model: string;
+  recordedAt: string;
+}
+
+export interface AssistantTextData {
+  /** Model output (plain text) */
+  text: string;
+}
+
+export interface AssistantProgressData {
+  /** Listed items with a suggestion recorded in this run */
+  handled: number;
+  listed: number;
+}
+
+export type AssistantErrorDataKind =
+  (typeof AssistantErrorDataKind)[keyof typeof AssistantErrorDataKind];
+
+export const AssistantErrorDataKind = {
+  bad_key: "bad_key",
+  out_of_credits: "out_of_credits",
+  rate_limited: "rate_limited",
+  provider_unreachable: "provider_unreachable",
+  provider_error: "provider_error",
+  timeout: "timeout",
+  step_cap: "step_cap",
+  error: "error",
+} as const;
+
+export interface AssistantErrorData {
+  kind: AssistantErrorDataKind;
+  /** Written for the researcher (plain text); never contains the key */
+  message: string;
+}
+
+export type AssistantDoneDataReason =
+  (typeof AssistantDoneDataReason)[keyof typeof AssistantDoneDataReason];
+
+export const AssistantDoneDataReason = {
+  finished: "finished",
+  stopped: "stopped",
+  error: "error",
+  timeout: "timeout",
+  step_cap: "step_cap",
+} as const;
+
+export interface AssistantDoneData {
+  reason: AssistantDoneDataReason;
+  handled: number;
+  listed: number;
+  /** Listed items left without a suggestion by this run */
+  notHandled: number;
+}
+
+/**
+ * One server-sent event of an assistant run: "event: <event>" then "data: <data as JSON>". Order: started, progress (0 of n), then any of tool_call, suggestion (each followed by progress), text, error; done is always last.
+ */
+export type AssistantStreamEvent =
+  | {
+      event: "started";
+      data: AssistantStartedData;
+    }
+  | {
+      event: "tool_call";
+      data: AssistantToolCallData;
+    }
+  | {
+      event: "suggestion";
+      data: AssistantSuggestionData;
+    }
+  | {
+      event: "text";
+      data: AssistantTextData;
+    }
+  | {
+      event: "progress";
+      data: AssistantProgressData;
+    }
+  | {
+      event: "error";
+      data: AssistantErrorData;
+    }
+  | {
+      event: "done";
+      data: AssistantDoneData;
+    };
+
+export interface ReviewCandidate {
+  curie: string;
+  /** Untrusted text from the knowledge graph (plain text) */
+  name: string | null;
+  score: number | null;
+  categories: string[];
+  synonyms: string[];
+}
+
+export type ReviewItemCandidatesKind =
+  (typeof ReviewItemCandidatesKind)[keyof typeof ReviewItemCandidatesKind];
+
+export const ReviewItemCandidatesKind = {
+  row: "row",
+  link: "link",
+} as const;
+
+export interface ReviewItemCandidates {
+  ref: string;
+  kind: ReviewItemCandidatesKind;
+  /** present, not_captured, fetch_failed, ... (the item's evidence) */
+  status: string | null;
+  engineChoice: string | null;
+  candidates: ReviewCandidate[];
+}
+
+export type ReviewSuggestionKind =
+  (typeof ReviewSuggestionKind)[keyof typeof ReviewSuggestionKind];
+
+export const ReviewSuggestionKind = {
+  row: "row",
+  link: "link",
+} as const;
+
+/**
+ * The current suggestion on one review item, with who made it. Never BioMapper's resolution, never the researcher's decision.
+ */
+export interface ReviewSuggestion {
+  ref: string;
+  kind: ReviewSuggestionKind;
+  label: string;
+  suggestionId: string;
+  choice: string;
+  choiceSource: string;
+  /** Model output (plain text) */
+  reason: string;
+  recordedAt: string;
+  /** Whether this app's assistant made it (false for a suggestion made elsewhere) */
+  byAssistant: boolean;
+  provider: string | null;
+  model: string | null;
+  assistantRunId: string | null;
+}
+
+export interface ReviewSuggestionList {
+  jobId: string;
+  suggestions: ReviewSuggestion[];
+}
+
+export type ReviewDecisionStatus =
+  (typeof ReviewDecisionStatus)[keyof typeof ReviewDecisionStatus];
+
+export const ReviewDecisionStatus = {
+  settled: "settled",
+  send_to_expert: "send_to_expert",
+  left: "left",
+} as const;
+
+/**
+ * The researcher's decision on one review item. A record only.
+ */
+export interface ReviewDecision {
+  ref: string;
+  status: ReviewDecisionStatus;
+  answer: string | null;
+  /** The suggestion current when the decision was made */
+  suggestionId: string | null;
+  /** Settled only, with a suggestion present; null otherwise */
+  matchesSuggestion: boolean | null;
+  note: string;
+  decidedAt: string;
+}
+
+export interface ReviewDecisionList {
+  jobId: string;
+  decisions: ReviewDecision[];
+}
+
+export interface ReviewDecisionRequest {
+  status: ReviewDecisionStatus;
+  answer?: string | null;
+  /** @maxLength 2000 */
+  note?: string | null;
+}
+
+export interface ReviewBulkDecisionRequest {
+  /**
+   * @minItems 1
+   * @maxItems 500
+   */
+  refs: string[];
+  status: ReviewDecisionStatus;
+  answer?: string | null;
+  useSuggestion?: boolean;
+  /** @maxLength 2000 */
+  note?: string | null;
+}
+
+export interface ReviewBulkDecisionResult {
+  jobId: string;
+  decisions: ReviewDecision[];
+  /** useSuggestion only, items with no current suggestion */
+  skipped: string[];
+}
+
+export interface ReviewClearDecisionsRequest {
+  /**
+   * Absent or null clears all of the caller's decisions on the run
+   * @maxItems 500
+   */
+  refs?: string[] | null;
 }
 
 export type CreateFlagParams = {

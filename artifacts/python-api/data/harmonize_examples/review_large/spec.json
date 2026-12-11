@@ -1,0 +1,15 @@
+{
+  "entity": "metabolites",
+  "a": {
+    "label": "invented_large_a",
+    "nameColumn": "name",
+    "keyColumn": "id",
+    "vocabularies": {"HMDB": ["hmdb"], "KEGG": ["kegg"]}
+  },
+  "b": {
+    "label": "invented_large_b",
+    "nameColumn": "name",
+    "keyColumn": "id",
+    "vocabularies": {"HMDB": ["hmdb"]}
+  }
+}

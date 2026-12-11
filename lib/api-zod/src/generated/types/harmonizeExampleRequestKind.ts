@@ -6,10 +6,15 @@
  * OpenAPI spec version: 0.1.0
  */
 
+/**
+ * review_small and review_large are invented runs for the review assistant (15 and 59 review items), built to the end offline on the job runner: the response is already complete. They need the job runner (409 with the replay backend).
+ */
 export type HarmonizeExampleRequestKind =
   (typeof HarmonizeExampleRequestKind)[keyof typeof HarmonizeExampleRequestKind];
 
 export const HarmonizeExampleRequestKind = {
   two_cohort: "two_cohort",
   many_cohort: "many_cohort",
+  review_small: "review_small",
+  review_large: "review_large",
 } as const;

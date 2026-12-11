@@ -27,7 +27,18 @@ const TABLE_TEXT: Record<(typeof EXPORT_TABLES)[number], { title: string; blurb:
   groups: { title: "Groups", blurb: "Every group of rows that share a node, in both arms." },
   review: { title: "Review", blurb: "Review entries: identifier checks, possible misses, withheld name matches, cross-node entries." },
   unresolved: { title: "Unresolved", blurb: "Rows that resolved to nothing or errored, per cohort." },
+  review_items: {
+    title: "Review items",
+    blurb:
+      "One row per review item: the engine's choice, the assistant's suggestion with its reason, provider and model (assistant_* columns, never BioMapper's resolution), and your decision with its note and time (decision_* columns).",
+  },
 };
+
+function notApplicable(table: (typeof EXPORT_TABLES)[number]): string {
+  if (table === "groups") return "Two-cohort runs have links, not groups";
+  if (table === "links") return "Many-cohort runs have groups, not links";
+  return "A run made from finished mapping jobs has no review items";
+}
 
 const FORMAT_LABEL: Record<ExportFormat, string> = { csv: "CSV", tsv: "TSV", json: "JSON" };
 
@@ -200,7 +211,7 @@ export function ExportStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
         </div>
       </Panel>
 
-      <Panel id="tables" title="Result tables" description="Every table carries the flag columns: flagged, flag_source and suggested.">
+      <Panel id="tables" title="Result tables" description="The links, groups, review and unresolved tables carry the flag columns: flagged, flag_source and suggested. The review-items table carries the assistant's suggestions and your decisions.">
         <div className="space-y-3">
           {twoCohort && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-neutral-200 bg-neutral-50 px-4 py-3" data-testid="matched-pairs">
@@ -236,7 +247,7 @@ export function ExportStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
                         <p className="text-xs text-neutral-500">{TABLE_TEXT[table].blurb}</p>
                         {!applies && (
                           <p className="mt-1 text-xs text-neutral-500">
-                            {table === "groups" ? "Two-cohort runs have links, not groups" : "Many-cohort runs have groups, not links"}: this file has only its header row.
+                            {notApplicable(table)}: this file has only its header row.
                           </p>
                         )}
                       </td>

@@ -118,6 +118,44 @@ CREATE TABLE IF NOT EXISTS harmonize_flags (
 )
 """
 
+# Review assistant (design 8.3). Authorship of each suggestion the assistant recorded through the
+# package: the package keeps the suggestion itself (choice, rationale, history) under its
+# suggestion_id; this table says which provider and model made it, for whom, when. No key.
+_CREATE_ASSISTANT_SUGGESTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS assistant_suggestions (
+    suggestion_id    TEXT PRIMARY KEY,
+    job_id           TEXT NOT NULL,
+    user_id          TEXT NOT NULL,
+    item_ref         TEXT NOT NULL,
+    provider         TEXT NOT NULL,
+    model            TEXT NOT NULL,
+    assistant_run_id TEXT NOT NULL,
+    created_at       TEXT NOT NULL
+)
+"""
+
+_CREATE_ASSISTANT_SUGGESTIONS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_assistant_suggestions_run
+ON assistant_suggestions (job_id, user_id)
+"""
+
+# The researcher's decision per review item: a record only. It changes no identifier, no link and
+# no flag (must-not M13).
+_CREATE_REVIEW_DECISIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS review_decisions (
+    job_id                 TEXT NOT NULL,
+    user_id                TEXT NOT NULL,
+    item_ref               TEXT NOT NULL,
+    status                 TEXT NOT NULL,
+    answer                 TEXT,
+    suggestion_id          TEXT,
+    matches_suggestion     INTEGER,
+    note                   TEXT NOT NULL DEFAULT '',
+    decided_at             TEXT NOT NULL,
+    PRIMARY KEY (job_id, user_id, item_ref)
+)
+"""
+
 
 class Database:
     """Async SQLite persistence layer for job history."""
@@ -145,6 +183,9 @@ class Database:
         await self._conn.execute(_CREATE_HARMONIZE_RUNS_TABLE)
         await self._conn.execute(_CREATE_HARMONIZE_RUNS_INDEX)
         await self._conn.execute(_CREATE_HARMONIZE_FLAGS_TABLE)
+        await self._conn.execute(_CREATE_ASSISTANT_SUGGESTIONS_TABLE)
+        await self._conn.execute(_CREATE_ASSISTANT_SUGGESTIONS_INDEX)
+        await self._conn.execute(_CREATE_REVIEW_DECISIONS_TABLE)
         await self._conn.commit()
 
         if existed:
@@ -606,6 +647,67 @@ class Database:
             await self._conn.commit()
         else:
             await self.write_harmonize_flags(job_id, user_id, upsert={}, delete=refs)
+
+    # ------------------------------------------------------------------
+    # Review assistant: suggestion authorship and the researcher's decisions
+    # ------------------------------------------------------------------
+
+    async def insert_assistant_suggestion(
+        self, *, suggestion_id: str, job_id: str, user_id: str, item_ref: str, provider: str,
+        model: str, assistant_run_id: str, created_at: str,
+    ) -> None:
+        await self._conn.execute(
+            """INSERT OR REPLACE INTO assistant_suggestions
+               (suggestion_id, job_id, user_id, item_ref, provider, model, assistant_run_id,
+                created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (suggestion_id, job_id, user_id, item_ref, provider, model, assistant_run_id,
+             created_at),
+        )
+        await self._conn.commit()
+
+    async def list_assistant_suggestions(self, job_id: str) -> dict[str, dict[str, Any]]:
+        """``{suggestion_id: authorship}`` for every suggestion the assistant made on the run."""
+        cursor = await self._conn.execute(
+            "SELECT * FROM assistant_suggestions WHERE job_id = ?", (job_id,))
+        return {row["suggestion_id"]: dict(row) for row in await cursor.fetchall()}
+
+    async def list_review_decisions(self, job_id: str, user_id: str) -> dict[str, dict[str, Any]]:
+        cursor = await self._conn.execute(
+            "SELECT * FROM review_decisions WHERE job_id = ? AND user_id = ?", (job_id, user_id))
+        out = {}
+        for row in await cursor.fetchall():
+            d = dict(row)
+            if d["matches_suggestion"] is not None:
+                d["matches_suggestion"] = bool(d["matches_suggestion"])
+            out[d["item_ref"]] = d
+        return out
+
+    async def write_review_decisions(
+        self, job_id: str, user_id: str, *, upsert: list[dict[str, Any]], delete: list[str],
+    ) -> None:
+        """Store ``upsert`` decisions (dicts with the table's columns) and drop ``delete`` refs."""
+        if upsert:
+            await self._conn.executemany(
+                """INSERT INTO review_decisions
+                   (job_id, user_id, item_ref, status, answer, suggestion_id,
+                    matches_suggestion, note, decided_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (job_id, user_id, item_ref) DO UPDATE SET
+                     status = excluded.status, answer = excluded.answer,
+                     suggestion_id = excluded.suggestion_id,
+                     matches_suggestion = excluded.matches_suggestion,
+                     note = excluded.note, decided_at = excluded.decided_at""",
+                [(job_id, user_id, d["item_ref"], d["status"], d.get("answer"),
+                  d.get("suggestion_id"),
+                  None if d.get("matches_suggestion") is None else int(d["matches_suggestion"]),
+                  d.get("note") or "", d["decided_at"]) for d in upsert],
+            )
+        if delete:
+            await self._conn.executemany(
+                "DELETE FROM review_decisions WHERE job_id = ? AND user_id = ? AND item_ref = ?",
+                [(job_id, user_id, ref) for ref in delete],
+            )
+        await self._conn.commit()
 
     # ------------------------------------------------------------------
     # Helpers
