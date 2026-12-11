@@ -846,6 +846,7 @@ export type AssistantErrorDataKind =
 
 export const AssistantErrorDataKind = {
   bad_key: "bad_key",
+  out_of_credits: "out_of_credits",
   rate_limited: "rate_limited",
   provider_unreachable: "provider_unreachable",
   provider_error: "provider_error",

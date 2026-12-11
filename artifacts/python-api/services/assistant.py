@@ -516,8 +516,8 @@ async def _run_task(active: ActiveRun, state: RunState, model: Model, api_key: s
         else:
             reason = "error"
             failure = to_failure(exc, api_key)
-            logger.warning("assistant run %s ended: %s (status %s)", active.assistant_run_id,
-                           failure.kind, failure.status)
+            logger.warning("assistant run %s ended: %s (status %s, %s)", active.assistant_run_id,
+                           failure.kind, failure.status, type(exc).__name__)
             state.emit("error", {"kind": failure.kind, "message": failure.message})
     finally:
         conv.last_used = time.monotonic()

@@ -25,7 +25,10 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.exceptions import (ModelAPIError, ModelAuthenticationError, ModelConnectionError,
+                                    ModelHTTPError, ModelQuotaExceededError, ModelRateLimitError,
+                                    ModelRequestRejectedError, ModelRequestTimeout,
+                                    ModelServerError, ModelUnavailableError)
 from pydantic_ai.models import Model
 
 GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -201,10 +204,14 @@ def build_model(provider: str, model: str, api_key: str | None, *,
         # Gemini through its OpenAI-compatible endpoint: the native client needs httpx>=0.28.1,
         # which biomapper 1.9.0 excludes.
         prov = OpenAIProvider(api_key=api_key, base_url=_base_url or GEMINI_OPENAI_URL)
-    else:
-        prov = OpenAIProvider(api_key=api_key, base_url=_base_url or OPENAI_URL)
+        _no_env_org(prov)
+        return OpenAIChatModel(model, provider=prov)
+    # OpenAI's reasoning models refuse tools over Chat Completions (live check 2026-12-10:
+    # gpt-6.2-sol), so OpenAI itself goes through the Responses API.
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+    prov = OpenAIProvider(api_key=api_key, base_url=_base_url or OPENAI_URL)
     _no_env_org(prov)
-    return OpenAIChatModel(model, provider=prov)
+    return OpenAIResponsesModel(model, provider=prov)
 
 
 _KEYISH = re.compile(r"\b(sk-[A-Za-z0-9_\-]{6,}|AIza[A-Za-z0-9_\-]{6,}|sk-ant-[A-Za-z0-9_\-]{6,})")
@@ -256,6 +263,8 @@ class ProviderFailure(Exception):
 FIXED_MESSAGES = {
     "bad_key": "The provider rejected this API key. Check the key and the provider, then try again.",
     "rate_limited": "The provider is rate-limiting this key. Wait a minute and try again.",
+    "out_of_credits": ("The provider says this key's account has no credits or quota left. "
+                       "Add credits with the provider or use another key."),
     "provider_unreachable": "The provider could not be reached. Try again in a minute.",
 }
 
@@ -263,15 +272,27 @@ FIXED_MESSAGES = {
 def to_failure(exc: BaseException, key: str | None) -> ProviderFailure:
     """Map a provider exception to what the app shows. Never returns raw provider text with a key."""
     status = getattr(exc, "status_code", None)
-    if isinstance(exc, ModelHTTPError):
+    # Pydantic AI raises typed errors for what the provider explicitly said (a 401, OpenAI's
+    # insufficient_quota, ...); none of them subclass ModelHTTPError, so check them first.
+    if isinstance(exc, ModelAuthenticationError):
+        kind = "bad_key"
+    elif isinstance(exc, ModelQuotaExceededError):
+        kind = "out_of_credits"
+    elif isinstance(exc, ModelRateLimitError):
+        kind = "rate_limited"
+    elif isinstance(exc, (ModelConnectionError, ModelRequestTimeout, ModelUnavailableError)):
+        kind = "provider_unreachable"
+    elif isinstance(exc, (ModelRequestRejectedError, ModelServerError)):
+        kind = "provider_error"
+    elif isinstance(exc, ModelHTTPError):
         kind = ("bad_key" if status in (401, 403) else
                 "rate_limited" if status == 429 else "provider_error")
-        if status == 400 and "api key" in str(getattr(exc, "body", "")).lower():
-            kind = "bad_key"  # Gemini answers a bad key with 400 INVALID_ARGUMENT
     elif isinstance(exc, ModelAPIError):
         kind = "provider_unreachable"
     else:
         kind = "error"
+    if status == 400 and "api key" in str(getattr(exc, "body", "")).lower():
+        kind = "bad_key"  # Gemini answers a bad key with 400 INVALID_ARGUMENT (a typed rejection)
     if kind in FIXED_MESSAGES:
         return ProviderFailure(kind, status, FIXED_MESSAGES[kind])
     if kind == "provider_error":

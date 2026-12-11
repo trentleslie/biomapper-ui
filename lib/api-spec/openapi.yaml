@@ -2793,7 +2793,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [bad_key, rate_limited, provider_unreachable, provider_error, timeout, step_cap, error]
+          enum: [bad_key, out_of_credits, rate_limited, provider_unreachable, provider_error, timeout, step_cap, error]
         message:
           type: string
           description: Written for the researcher (plain text); never contains the key

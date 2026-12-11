@@ -141,6 +141,47 @@ def test_gemini_400_api_key_is_a_bad_key():
     _assert_no_canary("gemini failure", f.message)
 
 
+def test_gemini_400_api_key_as_typed_rejection_is_a_bad_key():
+    # Live check 2026-12-10: Gemini's bad-key 400 arrives as a categorized ModelRequestRejectedError.
+    from pydantic_ai.exceptions import ModelRequestRejectedError
+
+    exc = ModelRequestRejectedError("gemini-3.8-flash", "rejected",
+                                    body=[{"error": {"code": 400, "message": "Please pass a valid API key"}}])
+    exc.status_code = 400
+    f = providers.to_failure(exc, CANARY)
+    assert f.kind == "bad_key" and f.message == providers.FIXED_MESSAGES["bad_key"]
+
+
+def test_openai_uses_the_responses_api_and_gemini_chat_completions():
+    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+
+    assert isinstance(providers.build_model("openai", "gpt-6.2-sol", CANARY), OpenAIResponsesModel)
+    assert isinstance(providers.build_model("gemini", "gemini-3.8-flash", CANARY), OpenAIChatModel)
+
+
+@pytest.mark.parametrize("cls_name, kind", [
+    ("ModelAuthenticationError", "bad_key"),
+    ("ModelQuotaExceededError", "out_of_credits"),
+    ("ModelRateLimitError", "rate_limited"),
+    ("ModelConnectionError", "provider_unreachable"),
+    ("ModelServerError", "provider_error"),
+    ("ModelUnavailableError", "provider_unreachable"),
+    ("ModelNotFoundError", "provider_error"),
+])
+def test_typed_provider_errors_map_to_their_kind(cls_name, kind):
+    # Live check 2026-12-10: OpenAI's insufficient_quota arrived as ModelQuotaExceededError,
+    # which is not a ModelHTTPError and was shown as "could not be reached".
+    import pydantic_ai.exceptions as pe
+
+    exc = getattr(pe, cls_name)("gpt-6.2-sol", f"provider said {CANARY}",
+                                body={"error": {"message": f"key {CANARY}"}})
+    f = providers.to_failure(exc, CANARY)
+    assert f.kind == kind
+    if kind in providers.FIXED_MESSAGES:
+        assert f.message == providers.FIXED_MESSAGES[kind]
+    _assert_no_canary(cls_name, f.message)
+
+
 # ---------------------------------------------------------------------------
 # M1: the canary key through success and failure paths, then search everywhere
 # ---------------------------------------------------------------------------
