@@ -19,7 +19,7 @@ import {
   type ReviewDecisionRequest,
   type ReviewSuggestion,
 } from "@workspace/api-client-react";
-import { byRef } from "@/lib/review-decisions";
+import { byRef, chunkRefs } from "@/lib/review-decisions";
 
 // Hooks over the review routes (design 8.4). Shared logic: teams use them, they do not change them.
 // Refs and run ids are URL-encoded here, since the generated client puts path parameters in the URL as they are.
@@ -98,9 +98,19 @@ export function useReviewDecisions(jobId: string) {
     /** Set (or replace) the decision on one item. */
     setDecision: (ref: string, data: ReviewDecisionRequest) => setOne.mutateAsync({ jobId: enc(jobId), ref: enc(ref), data }),
     /** One decision on many items; with useSuggestion, each takes its current suggestion (items without one are skipped). */
-    bulkDecide: (data: ReviewBulkDecisionRequest) => bulk.mutateAsync({ jobId: enc(jobId), data }),
+    /** Sends large selections in request-sized batches (the route takes at most 500 refs). */
+    bulkDecide: async (data: ReviewBulkDecisionRequest) => {
+      const parts = [];
+      for (const refs of chunkRefs(data.refs)) parts.push(await bulk.mutateAsync({ jobId: enc(jobId), data: { ...data, refs } }));
+      return { jobId, decisions: parts.flatMap((p) => p.decisions), skipped: parts.flatMap((p) => p.skipped) };
+    },
     /** Clear the decisions on these items, or every decision of the caller on the run when refs is omitted. */
-    clearDecisions: (refs?: string[]) => clear.mutateAsync({ jobId: enc(jobId), data: { refs: refs ?? null } }),
+    clearDecisions: async (refs?: string[]) => {
+      if (!refs) return clear.mutateAsync({ jobId: enc(jobId), data: { refs: null } });
+      let last;
+      for (const part of chunkRefs(refs)) last = await clear.mutateAsync({ jobId: enc(jobId), data: { refs: part } });
+      return last;
+    },
     writing: setOne.isPending || bulk.isPending || clear.isPending,
     writeError: setOne.error ?? bulk.error ?? clear.error ?? null,
   };

@@ -101,3 +101,13 @@ export function decisionMatchesText(d: ReviewDecision | undefined): string {
 }
 
 export type ReviewItem = HarmonizeReviewItemSummary;
+
+/** The bulk-decision and clear routes take at most this many refs per request. */
+export const MAX_REFS_PER_REQUEST = 500;
+
+/** Split refs into request-sized batches, in order. */
+export function chunkRefs(refs: readonly string[], size = MAX_REFS_PER_REQUEST): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < refs.length; i += size) out.push(refs.slice(i, i + size));
+  return out;
+}

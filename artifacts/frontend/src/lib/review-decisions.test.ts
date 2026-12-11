@@ -61,3 +61,16 @@ describe("review decisions helpers", () => {
     expect(decisionMatchesText(dec("a", "left"))).toBe("");
   });
 });
+
+describe("chunkRefs", async () => {
+  const { chunkRefs, MAX_REFS_PER_REQUEST } = await import("./review-decisions");
+  it("splits a large selection into request-sized batches, in order", () => {
+    const refs = Array.from({ length: 1203 }, (_, i) => `r${i}`);
+    const parts = chunkRefs(refs);
+    expect(parts.map((p) => p.length)).toEqual([MAX_REFS_PER_REQUEST, MAX_REFS_PER_REQUEST, 203]);
+    expect(parts.flat()).toEqual(refs);
+  });
+  it("sends nothing for an empty selection", () => {
+    expect(chunkRefs([])).toEqual([]);
+  });
+});
