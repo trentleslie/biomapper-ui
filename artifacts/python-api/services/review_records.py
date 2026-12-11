@@ -212,8 +212,8 @@ REVIEW_ITEMS_COLUMNS = [
     "ref", "kind", "label", "engine_choice", "certificate_state", "evidence",
     "assistant_choice", "assistant_reason", "assistant_provider", "assistant_model",
     "assistant_suggestion_id", "assistant_recorded_at",
-    "decision_status", "decision_answer", "decision_matches_assistant", "decision_note",
-    "decided_at",
+    "decision_status", "decision_answer", "decision_matches_assistant",
+    "decision_suggestion_id", "decision_note", "decided_at",
 ]
 
 
@@ -255,8 +255,12 @@ def review_item_rows(items: list[dict[str, Any]], details: dict[str, dict[str, A
             "assistant_recorded_at": s.get("recorded_utc") or "",
             "decision_status": d.get("status") or "",
             "decision_answer": d.get("answer") or "",
-            "decision_matches_assistant": ("" if d.get("matches_suggestion") is None
-                                           else str(bool(d["matches_suggestion"])).lower()),
+            # Against the suggestion exported in the assistant_* columns (the latest); the
+            # suggestion current when the decision was made is decision_suggestion_id.
+            "decision_matches_assistant": (
+                str(d.get("answer") == s["choice"]).lower()
+                if d.get("status") == "settled" and s.get("choice") else ""),
+            "decision_suggestion_id": d.get("suggestion_id") or "",
             "decision_note": d.get("note") or "",
             "decided_at": d.get("decided_at") or "",
         })

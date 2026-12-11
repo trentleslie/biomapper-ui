@@ -1064,7 +1064,9 @@ paths:
         evidence, assistant_choice, assistant_reason, assistant_provider, assistant_model,
         assistant_suggestion_id, assistant_recorded_at (the current suggestion: the
         assistant's, never BioMapper's resolution), decision_status, decision_answer,
-        decision_matches_assistant, decision_note, decided_at (the caller's decision).
+        decision_matches_assistant (whether a settled answer equals that current suggestion),
+        decision_suggestion_id (the suggestion current when the decision was made),
+        decision_note, decided_at (the caller's decision).
       parameters:
         - name: jobId
           in: path

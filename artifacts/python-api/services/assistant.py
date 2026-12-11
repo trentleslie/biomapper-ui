@@ -11,8 +11,8 @@ One assistant run is one model conversation turn over a fixed list of review ite
   The service resolves it to a fixed list of at most :data:`MAX_ITEMS` items in the package's
   impact order before the model starts, and reports how many matching items are beyond the list.
 * **Tools (M5).** The model sees ``list_review_items``, ``get_review_item``, ``get_candidates``
-  and ``record_suggestion`` only. ``list_review_items`` is allowed for this run's job only; the
-  other three are refused for any reference outside the list; ``get_candidates`` is refused above
+  and ``record_suggestion`` only. ``list_review_items`` is allowed for this run's job only and
+  answers with the listed items only; the other three are refused for any reference outside the list; ``get_candidates`` is refused above
   the 10 stored candidates, for more than 3 refs, and for an item whose candidates were not
   stored (its ``evidence`` is not ``present``), so no live engine request is ever attempted.
   ``choices_path`` (an absolute server path) is dropped from every result, and the harmonize home
@@ -36,6 +36,7 @@ Markdown or links.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -228,6 +229,9 @@ class RunState:
     scope: Scope
     emit: Emit
     handled: set[str] = field(default_factory=set)
+    # Authorship saves still running (shielded from a stop): the run waits for them before it
+    # reports ``done``, so the handled count includes every suggestion recorded.
+    saving: set[asyncio.Task[None]] = field(default_factory=set)
 
     @property
     def listed_refs(self) -> dict[str, ListedItem]:
@@ -249,6 +253,13 @@ def check_call(state: RunState, name: str, args: dict[str, Any]) -> str | None:
     if name == "list_review_items":
         if args.get("job_id") != state.job_id:
             return "Only this run's review items can be listed."
+        kind, offset, limit = args.get("kind"), args.get("offset"), args.get("limit")
+        if kind not in (None, "row", "link"):
+            return "kind must be 'row' or 'link'."
+        if offset is not None and (not isinstance(offset, int) or offset < 0):
+            return "offset must be 0 or more."
+        if limit is not None and (not isinstance(limit, int) or not 1 <= limit <= MAX_ITEMS):
+            return f"limit must be between 1 and {MAX_ITEMS}."
         return None
     refs = _refs_of(name, args)
     listed = state.listed_refs
@@ -283,7 +294,10 @@ def build_toolset(state: RunState, home: Path, folder: Path) -> Any:
             # The rationale is stored by the package and streamed: never an absolute server path.
             args = {**args, "rationale": scrub_paths(args["rationale"])}
         try:
-            result = await call_tool(name, args)
+            if name == "list_review_items":
+                result = await _scoped_list(state, call_tool, args)
+            else:
+                result = await call_tool(name, args)
         except Exception as exc:
             # The package's error text can name absolute paths (choices.tsv, OSError): the model
             # and the stream get the scrubbed text only, never the original exception.
@@ -309,16 +323,64 @@ def build_toolset(state: RunState, home: Path, folder: Path) -> Any:
     return toolset.filtered(lambda _ctx, td: td.name in REVIEW_TOOLS)
 
 
+async def _scoped_list(state: RunState, call_tool: CallToolFunc,
+                       args: dict[str, Any]) -> dict[str, Any]:
+    """``list_review_items`` answered from this run's fixed list only (M5).
+
+    The package pages the whole job; this pages it (with fresh suggestion state), keeps the
+    listed items in impact order, and applies the requested kind, offset and limit to them, so
+    the model never sees an item outside the run's scope.
+    """
+    listed = state.listed_refs
+    found: dict[str, Any] = {}
+    note: Any = None
+    offset: int | None = 0
+    while offset is not None and len(found) < len(listed):
+        page = await call_tool("list_review_items",
+                               {"job_id": state.job_id, "offset": offset, "limit": MAX_ITEMS})
+        if not isinstance(page, dict):
+            break
+        note = page.get("note", note)
+        for it in page.get("items") or []:
+            if isinstance(it, dict) and it.get("ref") in listed:
+                found[it["ref"]] = it
+        offset = page.get("next_offset")
+    kind = args.get("kind")
+    chosen = [found[i.ref] for i in state.scope.listed
+              if i.ref in found and (kind is None or i.kind == kind)]
+    start = args.get("offset") or 0
+    size = args.get("limit") or MAX_ITEMS
+    window = chosen[start:start + size]
+    end = start + len(window)
+    out: dict[str, Any] = {
+        "job_id": state.job_id, "total": len(chosen),
+        "counts": {k: sum(1 for i in state.scope.listed if i.kind == k) for k in ("row", "link")},
+        "offset": start, "limit": size, "next_offset": end if end < len(chosen) else None,
+        "items": window,
+    }
+    if note is not None:
+        out["note"] = note
+    return out
+
+
 async def _record_authorship(state: RunState, ref: str, args: dict[str, Any],
                              result: dict[str, Any]) -> None:
     recorded = now_utc()
+
+    async def save() -> None:
+        await database.insert_assistant_suggestion(
+            suggestion_id=result["suggestion_id"], job_id=state.job_id, user_id=state.user_id,
+            item_ref=ref, provider=state.provider, model=state.model,
+            assistant_run_id=state.assistant_run_id, created_at=recorded)
+        state.handled.add(ref)
+
     # Shielded: a stop or a closed page must not separate a recorded suggestion from its
-    # authorship (the package already holds the suggestion at this point).
-    await asyncio.shield(database.insert_assistant_suggestion(
-        suggestion_id=result["suggestion_id"], job_id=state.job_id, user_id=state.user_id,
-        item_ref=ref, provider=state.provider, model=state.model,
-        assistant_run_id=state.assistant_run_id, created_at=recorded))
-    state.handled.add(ref)
+    # authorship (the package already holds the suggestion at this point), nor from the
+    # handled count the ``done`` event reports.
+    task = asyncio.ensure_future(save())
+    state.saving.add(task)
+    task.add_done_callback(state.saving.discard)
+    await asyncio.shield(task)
     state.emit("suggestion", {
         "ref": ref, "suggestionId": result["suggestion_id"],
         "choice": str(result.get("choice") or args.get("choice") or ""),
@@ -521,6 +583,9 @@ async def _run_task(active: ActiveRun, state: RunState, model: Model, api_key: s
             state.emit("error", {"kind": failure.kind, "message": failure.message})
     finally:
         conv.last_used = time.monotonic()
+        if state.saving:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(asyncio.gather(*state.saving, return_exceptions=True))
         listed = len(state.scope.listed)
         state.emit("done", {"reason": reason, "handled": len(state.handled), "listed": listed,
                             "notHandled": listed - len(state.handled)})

@@ -96,10 +96,19 @@ function KeyPanel() {
   const { list, provider, model, loading, error } = useChosenProvider();
   const [draft, setDraft] = useState("");
   const [replacing, setReplacing] = useState(false);
+  // A typed key belongs to the provider it was typed for: when the provider changes, drop the draft and the
+  // replace state so one provider's key is never saved under (and sent to) another.
+  const providerId = provider?.id ?? null;
+  const [draftFor, setDraftFor] = useState(providerId);
+  if (draftFor !== providerId) {
+    setDraftFor(providerId);
+    setDraft("");
+    setReplacing(false);
+  }
   const has = provider ? keys.hasKey(provider.id) : false;
 
   const applyKey = () => {
-    if (!provider || !draft.trim()) return;
+    if (!provider || !draft.trim() || draftFor !== provider.id) return;
     keys.setKey(provider.id, draft);
     setDraft("");
     setReplacing(false);
@@ -395,6 +404,8 @@ function ItemsPanel({
   if (items.isError || !items.data) return <ErrorPanel title="Review items did not load" message={errorMessage(items.error)} onRetry={() => items.refetch()} />;
 
   const list = items.data.items;
+  // Decision controls work only on a decision list that loaded: a failed or pending read is not "no decision".
+  const decisionsReady = decisions.isSuccess;
   const undecided = undecidedItems(list, decisions.byRef);
   const counts = countByStatus(decisions.byRef);
   const refs = [...selected];
@@ -420,27 +431,43 @@ function ItemsPanel({
     <Panel id="assistant-items" title="Review items" description="The engine's choice is BioMapper's. A suggestion is the assistant's. A decision is yours, and it changes no identifier, link or flag.">
       <div className="space-y-4">
         <p className="text-sm text-neutral-900" data-testid="decision-counts" aria-live="polite">
-          {plural(list.length, "review item")}. <strong data-testid="undecided-count">{plural(undecided.length, "item")} with no decision</strong>. {counts.settled} settled, {counts.send_to_expert} sent to an expert, {counts.left} left. {suggestions.byRef.size} with a suggestion.
+          {plural(list.length, "review item")}.{" "}
+          {decisionsReady ? (
+            <>
+              <strong data-testid="undecided-count">{plural(undecided.length, "item")} with no decision</strong>. {counts.settled} settled, {counts.send_to_expert} sent to an expert, {counts.left} left.
+            </>
+          ) : decisions.isError ? (
+            "Your decisions did not load."
+          ) : (
+            "Loading your decisions."
+          )}{" "}
+          {suggestions.isSuccess ? `${suggestions.byRef.size} with a suggestion.` : suggestions.isError ? "The suggestions did not load." : "Loading suggestions."}
         </p>
+        {decisions.isError && (
+          <ErrorPanel title="Your decisions did not load" message={errorMessage(decisions.error)} onRetry={() => decisions.refetch()} />
+        )}
+        {suggestions.isError && (
+          <ErrorPanel title="The assistant's suggestions did not load" message={errorMessage(suggestions.error)} onRetry={() => suggestions.refetch()} />
+        )}
 
         <div className="flex flex-wrap items-center gap-2 rounded border border-neutral-200 bg-neutral-50 px-3 py-2">
           <span className="text-sm text-neutral-700">{plural(refs.length, "item")} checked:</span>
-          <Button size="sm" variant="secondary" disabled={!refs.length || decisions.writing} onClick={() => bulk("Settle with the assistant's suggestion", () => decisions.bulkDecide({ refs, status: "settled", useSuggestion: true }))}>
+          <Button size="sm" variant="secondary" disabled={!refs.length || !decisionsReady || decisions.writing} onClick={() => bulk("Settle with the assistant's suggestion", () => decisions.bulkDecide({ refs, status: "settled", useSuggestion: true }))}>
             Settle with the assistant's suggestion
           </Button>
-          <Button size="sm" variant="secondary" disabled={!refs.length || decisions.writing} onClick={() => bulk("Send to an expert", () => decisions.bulkDecide({ refs, status: "send_to_expert" }))}>
+          <Button size="sm" variant="secondary" disabled={!refs.length || !decisionsReady || decisions.writing} onClick={() => bulk("Send to an expert", () => decisions.bulkDecide({ refs, status: "send_to_expert" }))}>
             Send to an expert
           </Button>
-          <Button size="sm" variant="secondary" disabled={!refs.length || decisions.writing} onClick={() => bulk("Leave", () => decisions.bulkDecide({ refs, status: "left" }))}>
+          <Button size="sm" variant="secondary" disabled={!refs.length || !decisionsReady || decisions.writing} onClick={() => bulk("Leave", () => decisions.bulkDecide({ refs, status: "left" }))}>
             Leave
           </Button>
-          <Button size="sm" variant="secondary" disabled={!refs.length || decisions.writing} onClick={() => bulk("Clear decisions", () => decisions.clearDecisions(refs))}>
+          <Button size="sm" variant="secondary" disabled={!refs.length || !decisionsReady || decisions.writing} onClick={() => bulk("Clear decisions", () => decisions.clearDecisions(refs))}>
             Clear decisions
           </Button>
           <Button size="sm" variant="ghost" disabled={!refs.length} onClick={() => setSelected(new Set())}>
             Uncheck all
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set(undecided.map((i) => i.ref)))}>
+          <Button size="sm" variant="ghost" disabled={!decisionsReady} onClick={() => setSelected(new Set(undecided.map((i) => i.ref)))}>
             Check items with no decision
           </Button>
         </div>
@@ -475,8 +502,18 @@ function ItemsPanel({
                     <td className="px-3 py-2">
                       <Mono>{it.kind === "link" ? it.nodes.join(" | ") || "None" : it.engineChoice || "None"}</Mono>
                     </td>
-                    <td className="px-3 py-2">{s ? answerText(s.choice) : <span className="text-neutral-400">None yet</span>}</td>
-                    <td className="px-3 py-2">{decisionText(d)}</td>
+                    <td className="px-3 py-2">
+                      {!suggestions.isSuccess ? (
+                        <span className="text-neutral-400">{suggestions.isError ? "Not loaded" : "Loading"}</span>
+                      ) : s ? (
+                        answerText(s.choice)
+                      ) : (
+                        <span className="text-neutral-400">None yet</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      {decisionsReady ? decisionText(d) : <span className="text-neutral-400">{decisions.isError ? "Not loaded" : "Loading"}</span>}
+                    </td>
                     <td className="px-3 py-2 text-right">
                       <Button size="sm" variant="secondary" onClick={() => setOpenRef(it.ref)} aria-label={`Open ${it.label}`}>
                         Open
@@ -489,7 +526,14 @@ function ItemsPanel({
           </table>
         </div>
 
-        {open && (
+        {open && !decisionsReady && (
+          decisions.isError ? (
+            <p className="text-sm text-danger">This item cannot be decided until your decisions load.</p>
+          ) : (
+            <LoadingBlock lines={3} label="Loading your decision" />
+          )
+        )}
+        {open && decisionsReady && (
           <ItemDetail
             key={open.ref}
             jobId={jobId}
@@ -532,8 +576,18 @@ function ItemDetail({
   const isRow = item.kind === "row";
   const cands = useReviewCandidates(jobId, isRow ? item.ref : null);
   const options = answerOptions(item.kind, item.engineChoice, cands.data?.candidates ?? []);
-  const [answer, setAnswer] = useState<string>(decision?.answer ?? "");
-  const [note, setNote] = useState(decision?.note ?? "");
+  const savedAnswer = decision?.answer ?? "";
+  const savedNote = decision?.note ?? "";
+  const [answer, setAnswer] = useState<string>(savedAnswer);
+  const [note, setNote] = useState(savedNote);
+  // When the saved decision changes (a refetch, a bulk decision), resync each field the researcher has not edited
+  // since the last sync; an edited field keeps the researcher's text.
+  const [synced, setSynced] = useState({ answer: savedAnswer, note: savedNote });
+  if (synced.answer !== savedAnswer || synced.note !== savedNote) {
+    if (answer === synced.answer) setAnswer(savedAnswer);
+    if (note === synced.note) setNote(savedNote);
+    setSynced({ answer: savedAnswer, note: savedNote });
+  }
   const [error, setError] = useState<string | null>(null);
 
   const save = async (status: ReviewDecision["status"], ans?: string) => {

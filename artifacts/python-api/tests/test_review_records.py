@@ -234,3 +234,28 @@ def test_bodies_and_stream_events_match_the_openapi_spec(client):
           client.post(f"/harmonize/runs/{job}/decisions/clear", json={"refs": [row["ref"]]},
                       headers=U1).json())
     check("post", "/harmonize/example", client.get(f"/harmonize/runs/{job}", headers=U1).json())
+
+
+def test_export_match_uses_the_exported_suggestion():
+    """decision_matches_assistant compares with the latest suggestion (the assistant_* columns);
+    the suggestion current at decision time is decision_suggestion_id."""
+    from services.review_records import REVIEW_ITEMS_COLUMNS, review_item_rows
+
+    items = [{"ref": "r1", "kind": "row", "label": "x", "engine_choice": "A:1"},
+             {"ref": "r2", "kind": "row", "label": "y", "engine_choice": "A:2"}]
+    latest = {"r1": {"suggestion_id": "sugg-new", "choice": "A:1", "rationale": "r"},
+              "r2": {"suggestion_id": "sugg-2", "choice": "none", "rationale": "r"}}
+    decisions = {
+        # Decided against an older suggestion ("none"); the latest now agrees with the answer.
+        "r1": {"status": "settled", "answer": "A:1", "suggestion_id": "sugg-old",
+               "matches_suggestion": False},
+        "r2": {"status": "left", "answer": None, "suggestion_id": "sugg-2",
+               "matches_suggestion": None},
+    }
+    rows = review_item_rows(items, {}, latest, {}, decisions)
+    assert list(rows[0]) == REVIEW_ITEMS_COLUMNS
+    assert rows[0]["assistant_suggestion_id"] == "sugg-new"
+    assert rows[0]["decision_matches_assistant"] == "true"
+    assert rows[0]["decision_suggestion_id"] == "sugg-old"
+    assert rows[1]["decision_matches_assistant"] == ""
+    assert rows[1]["decision_suggestion_id"] == "sugg-2"

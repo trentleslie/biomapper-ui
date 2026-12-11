@@ -17,7 +17,8 @@ import HarmonizePage from "@/pages/harmonize";
 
 import NotFound from "@/pages/not-found";
 import { EnvProvider } from "@/contexts/env-context";
-import { ProviderKeyProvider } from "@/contexts/provider-key-context";
+import { ProviderKeyProvider, useProviderKey } from "@/contexts/provider-key-context";
+import { watchUserChange } from "@/lib/user-change";
 import { AppShell, AdaptiveShell } from "@/components/AppShell";
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
@@ -62,21 +63,20 @@ function SignUpPage() {
 function ClerkQueryClientCacheInvalidator() {
   const { addListener } = useClerk();
   const queryClient = useQueryClient();
-  const prevUserIdRef = useRef<string | null | undefined>(undefined);
+  const { clearKey } = useProviderKey();
+  // Created once so the previous user id survives a re-subscription. A user change in this tab drops the previous
+  // user's cached data and review-assistant provider keys (the query client and the key store live for the app).
+  const reportRef = useRef<((userId: string | null) => void) | null>(null);
+  reportRef.current ??= watchUserChange(() => {
+    queryClient.clear();
+    clearKey();
+  });
 
   useEffect(() => {
-    const unsubscribe = addListener(({ user }) => {
-      const userId = user?.id ?? null;
-      if (
-        prevUserIdRef.current !== undefined &&
-        prevUserIdRef.current !== userId
-      ) {
-        queryClient.clear();
-      }
-      prevUserIdRef.current = userId;
-    });
+    const report = reportRef.current!;
+    const unsubscribe = addListener(({ user }) => report(user?.id ?? null));
     return unsubscribe;
-  }, [addListener, queryClient]);
+  }, [addListener]);
 
   return null;
 }

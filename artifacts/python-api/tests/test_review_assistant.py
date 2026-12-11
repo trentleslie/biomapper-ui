@@ -331,6 +331,89 @@ async def test_tool_allow_list_and_reference_limits(client):
     assert runs  # both runs are the caller's
 
 
+@pytest.mark.asyncio
+async def test_list_review_items_serves_only_the_listed_items(client):
+    """A one-item (or links-only) run must not let the model list the job's other items."""
+    job = build_example(client)
+    from services.database import database
+    row = await database.get_harmonize_run(job)
+    home = harmonize_storage.jobs_home()
+    folder = run_root(harmonize_storage.runs_root(), row["upload_id"])
+    async with review_client(home, folder) as c:
+        full = await resolve_scope(c, job, refs=None, kind=None, unsuggested_only=False)
+    rows = [i for i in full.listed if i.kind == "row"]
+    links = [i for i in full.listed if i.kind == "link"]
+    picked = [links[0], rows[0], rows[1]]
+    picked.sort(key=lambda i: i.position)
+    state = RunState(assistant_run_id="arun-test", user_id="user-1", job_id=job,
+                     provider="test", model="test",
+                     scope=Scope(job_id=job, listed=picked, matching=len(picked)),
+                     emit=lambda e, d: None)
+    calls = [
+        ("all", {"job_id": job}),
+        ("page", {"job_id": job, "offset": 1, "limit": 1}),
+        ("links", {"job_id": job, "kind": "link"}),
+        ("bad_limit", {"job_id": job, "limit": 500}),
+    ]
+    step = {"n": 0}
+
+    def script(messages, info: AgentInfo) -> ModelResponse:
+        step["n"] += 1
+        if step["n"] == 1:
+            return ModelResponse(parts=[ToolCallPart("list_review_items", a, tool_call_id=cid)
+                                        for cid, a in calls])
+        return ModelResponse(parts=[TextPart("done")])
+
+    from pydantic_ai import Agent
+
+    agent = Agent(FunctionModel(script), toolsets=[build_toolset(state, home, folder)])
+    async with agent:
+        result = await agent.run("go")
+    rets = {p.tool_call_id: _as(p.content) for m in result.all_messages()
+            for p in getattr(m, "parts", []) if isinstance(p, ToolReturnPart)}
+    assert len(full.listed) > len(picked)
+    assert [i["ref"] for i in rets["all"]["items"]] == [i.ref for i in picked]
+    assert rets["all"]["total"] == 3 and rets["all"]["next_offset"] is None
+    assert rets["all"]["counts"] == {"row": 2, "link": 1}
+    assert [i["ref"] for i in rets["page"]["items"]] == [picked[1].ref]
+    assert rets["page"]["next_offset"] == 2
+    assert [i["ref"] for i in rets["links"]["items"]] == [links[0].ref]
+    assert "refused" in rets["bad_limit"]
+
+
+@pytest.mark.asyncio
+async def test_stopping_during_authorship_still_counts_the_suggestion(monkeypatch):
+    """The insert is shielded from a stop, and so is the handled count it goes with."""
+    import asyncio
+
+    from services import assistant as assistant_mod
+
+    gate = asyncio.Event()
+    inserted: list[str] = []
+
+    async def slow_insert(**kw):
+        await gate.wait()
+        inserted.append(kw["suggestion_id"])
+
+    monkeypatch.setattr(assistant_mod.database, "insert_assistant_suggestion", slow_insert)
+    item = assistant_mod.ListedItem(ref="r1", kind="row", label="x", evidence="present",
+                                    engine_choice=None, cohorts=[], position=1)
+    state = RunState(assistant_run_id="arun-test", user_id="user-1", job_id="job",
+                     provider="test", model="test",
+                     scope=Scope(job_id="job", listed=[item], matching=1),
+                     emit=lambda e, d: None)
+    task = asyncio.create_task(assistant_mod._record_authorship(
+        state, "r1", {"choice": "none"}, {"suggestion_id": "sugg-1"}))
+    await asyncio.sleep(0.01)
+    task.cancel()  # the stop route
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert state.saving  # the run waits on this before it reports done
+    gate.set()
+    await asyncio.gather(*state.saving)
+    assert inserted == ["sugg-1"] and state.handled == {"r1"}
+
+
 # ---------------------------------------------------------------------------
 # The scripted provider takes a key like a real provider (harness only)
 # ---------------------------------------------------------------------------
