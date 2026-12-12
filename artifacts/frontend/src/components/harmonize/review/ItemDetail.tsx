@@ -441,7 +441,7 @@ function DecisionPanel({
     return run(async () => {
       await decisions.setDecision(item.ref, { status, answer: status === "settled" ? ans ?? null : null, note: note.trim() || null });
       setNoteDraft(undefined, { draft: sentDraft });
-      if (status === "settled" && ans === picked) setPicked(null);
+      if (status === "settled") setPicked((current) => (current === ans ? null : current));
       return what ?? "Saved.";
     });
   };
