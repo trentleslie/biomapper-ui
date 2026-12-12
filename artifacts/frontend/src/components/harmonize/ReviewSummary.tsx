@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Sparkles } from "lucide-react";
+import { Link, useLocation, useSearch } from "wouter";
 import {
   getGetHarmonizeReviewItemQueryKey,
   getListHarmonizeReviewItemsQueryKey,
@@ -773,6 +774,10 @@ export function ReviewQueueView({ report, run }: { report: Json; run: HarmonizeR
   const queue = asArray(report.review_queue);
   const checks = asArray(report.review);
   const isTwo = run.kind === "harmonize_cohorts";
+  const [location] = useLocation();
+  const search = useSearch();
+  const assistantParams = new URLSearchParams(search);
+  assistantParams.set("view", "assistant");
 
   return (
     <div className="space-y-6">
@@ -841,6 +846,22 @@ export function ReviewQueueView({ report, run }: { report: Json; run: HarmonizeR
           />
         ) : (
           <div className="space-y-3">
+            <Note
+              tone="info"
+              quiet
+              title="Decide these items with the assistant"
+              testId="assistant-review-callout"
+              action={
+                <Button asChild size="sm" variant="secondary">
+                  <Link href={`${location}?${assistantParams.toString()}`}>
+                    <Sparkles aria-hidden /> Open the Assistant review tab
+                  </Link>
+                </Button>
+              }
+            >
+              The Assistant review tab lists these same review items with their evidence, an AI assistant's suggestion and reason (on
+              your own API key), and records your decision on each.
+            </Note>
             <p className="text-sm text-neutral-600" data-testid="review-items-total">
               {plural(q.data.total, "review item")}
               {Object.keys(q.data.counts ?? {}).length > 0 &&
