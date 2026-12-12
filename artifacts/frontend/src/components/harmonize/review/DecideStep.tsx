@@ -15,7 +15,7 @@ import { DECISION_STATUS_LABEL, answerText } from "@/lib/review-decisions";
 import { cn } from "@/lib/utils";
 import { EmptyState, ErrorPanel, Mono, Note, Panel } from "../common";
 import { ItemDetail } from "./ItemDetail";
-import { DEFAULT_FILTER, filterQueue, isFiltered, neighbour, type QueueFilter, type Step, type WorkspaceState } from "./workspace";
+import { DEFAULT_FILTER, filterQueue, shortChoice, isFiltered, neighbour, type QueueFilter, type Step, type WorkspaceState } from "./workspace";
 
 type Suggestions = ReturnType<typeof useReviewSuggestions>;
 type Decisions = ReturnType<typeof useReviewDecisions>;
@@ -279,13 +279,13 @@ export function DecideStep({
                         </span>
                         <span className="mt-1 flex flex-wrap items-center gap-1 pl-8">
                           {!suggestions.isSuccess ? null : s ? (
-                            <Badge variant="info" className="max-w-[12rem] truncate">Assistant: {answerText(s.choice)}</Badge>
+                            <Badge variant="info" className="max-w-full truncate">Assistant: {shortChoice(s.choice)}</Badge>
                           ) : (
                             <Badge variant="neutral" className="text-neutral-500">No suggestion</Badge>
                           )}
                           {!decisionsReady ? null : d ? (
                             <Badge variant={d.status === "settled" ? "success" : d.status === "send_to_expert" ? "warning" : "neutral"}>
-                              {d.status === "settled" ? `You: ${answerText(d.answer)}` : DECISION_STATUS_LABEL[d.status]}
+                              {d.status === "settled" ? `You: ${shortChoice(d.answer)}` : DECISION_STATUS_LABEL[d.status]}
                             </Badge>
                           ) : (
                             <Badge variant="neutral" className="border-dashed bg-white text-neutral-500">No decision</Badge>

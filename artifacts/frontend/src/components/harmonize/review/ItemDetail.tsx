@@ -235,12 +235,12 @@ function RowEvidence({
             No candidates were stored for this row{cands.data?.status ? ` (${cands.data.status.replace(/_/g, " ")})` : ""}.
           </p>
         ) : (
-          <div className="scroll-visible mt-1 max-h-64 rounded border border-neutral-200" data-testid="candidates">
+          <div className="scroll-visible mt-1 max-h-64 rounded border border-neutral-200" data-testid="candidates" tabIndex={0} role="region" aria-label="Stored candidates">
             <table className="w-full text-sm">
               <caption className="sr-only">Stored candidates</caption>
               <thead className="sticky top-0 z-10 bg-neutral-50">
                 <tr className="border-b border-neutral-200">
-                  {["#", "Name", "Identifier", "Score", ""].map((h, i) => (
+                  {["#", "Name", "Identifier", "Score"].map((h, i) => (
                     <th key={i} scope="col" className="whitespace-nowrap px-3 py-1.5 text-left text-xs font-medium uppercase tracking-wider text-neutral-500">
                       {h}
                     </th>
@@ -250,8 +250,8 @@ function RowEvidence({
               <tbody>
                 {candidates.slice(0, 10).map((c, i) => (
                   <tr key={c.curie} className={cn("border-b border-neutral-100 last:border-b-0", c.curie === suggestion?.choice && "bg-info-bg/40")}>
-                    <td className="px-3 py-1.5 tabular-nums text-neutral-400">{i + 1}</td>
-                    <td className="min-w-[10rem] px-3 py-1.5 [overflow-wrap:anywhere]">
+                    <td className="px-3 py-1.5 align-top tabular-nums text-neutral-400">{i + 1}</td>
+                    <td className="min-w-[12rem] px-3 py-1.5 align-top [overflow-wrap:anywhere]">
                       <Untrusted value={c.name} />
                       {c.synonyms.length > 0 && (
                         <span className="block text-xs text-neutral-500">
@@ -259,15 +259,15 @@ function RowEvidence({
                           {c.synonyms.length > 3 ? ` and ${c.synonyms.length - 3} more` : ""}
                         </span>
                       )}
+                      {(c.curie === item.engineChoice || c.curie === suggestion?.choice) && (
+                        <span className="mt-1 flex flex-wrap gap-1">
+                          {c.curie === item.engineChoice && <Badge variant="brand">BioMapper's choice</Badge>}
+                          {c.curie === suggestion?.choice && <Badge variant="info">Assistant's suggestion</Badge>}
+                        </span>
+                      )}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-1.5"><Mono>{c.curie}</Mono></td>
-                    <td className="whitespace-nowrap px-3 py-1.5 tabular-nums">{formatScore(c.score)}</td>
-                    <td className="px-3 py-1.5">
-                      <span className="flex flex-wrap gap-1">
-                        {c.curie === item.engineChoice && <Badge variant="brand">BioMapper's choice</Badge>}
-                        {c.curie === suggestion?.choice && <Badge variant="info">Assistant's suggestion</Badge>}
-                      </span>
-                    </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 align-top"><Mono>{c.curie}</Mono></td>
+                    <td className="whitespace-nowrap px-3 py-1.5 align-top tabular-nums">{formatScore(c.score)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -457,7 +457,12 @@ function DecisionPanel({
 
       <div className="space-y-3">
         {suggestion && (
-          <Button disabled={busy} onClick={() => save("settled", suggestion.choice, "Settled with the assistant's suggestion.")} data-testid="accept-suggestion">
+          <Button
+            disabled={busy}
+            className="h-auto min-h-9 whitespace-normal py-2 text-left [overflow-wrap:anywhere]"
+            onClick={() => save("settled", suggestion.choice, "Settled with the assistant's suggestion.")}
+            data-testid="accept-suggestion"
+          >
             Settle with the assistant's suggestion: {choiceText(suggestion.choice, candidates)}
           </Button>
         )}

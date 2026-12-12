@@ -6,9 +6,9 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import type { UseAssistantRun } from "@/hooks/use-assistant-run";
-import { plural } from "@/lib/harmonize";
+import { errorMessage, plural } from "@/lib/harmonize";
 import { cn } from "@/lib/utils";
-import { Note, Panel } from "../common";
+import { ErrorPanel, Note, Panel } from "../common";
 import type { ChosenProvider } from "./AssistantReview";
 import {
   ERROR_TITLE,
@@ -91,7 +91,10 @@ export function RunStep({
   };
   const runLeftOut = () => {
     patch({ scope: "unsuggested" });
-    start({ unsuggestedOnly: true });
+    start(
+      { unsuggestedOnly: true },
+      { message: ws.message.trim() || null, conversationId: canContinue && ws.continueConversation ? assistant.conversationId : null },
+    );
   };
 
   // Several items can carry the same label: name each by its place in the run's impact order too.
@@ -106,6 +109,7 @@ export function RunStep({
         description={`It reads each listed item and its stored evidence, then records a suggestion with a reason. It never decides: you do. One run lists at most ${maxItems} items.`}
       >
         <div className="space-y-5">
+          {chosen.error ? <ErrorPanel title="The provider list did not load" message={errorMessage(chosen.error)} /> : null}
           <p className="text-sm text-neutral-700">
             Using <strong className="font-semibold text-neutral-900">{provider?.label ?? "no provider"}</strong>
             {modelLabel ? <>, {modelLabel}</> : null}.{" "}
@@ -279,7 +283,8 @@ function RunStatus({ assistant, maxItems }: { assistant: UseAssistantRun; maxIte
       </p>
       {assistant.started && (
         <p className="text-sm text-neutral-700" data-testid="assistant-listed">
-          {plural(assistant.started.listedCount, "item")} listed for this run.
+          {plural(assistant.started.listedCount, "item")} listed for this run
+          {assistant.started.turn > 1 ? `, continuing the conversation (turn ${assistant.started.turn})` : ""}.
           {assistant.beyond > 0 && (
             <span data-testid="assistant-beyond">
               {" "}

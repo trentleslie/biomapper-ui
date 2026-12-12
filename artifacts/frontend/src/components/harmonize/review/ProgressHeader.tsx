@@ -64,7 +64,7 @@ export function ProgressHeader({
               {suggestionsReady ? (
                 <>
                   <span className="text-xl font-semibold tabular-nums">{suggested}</span>
-                  <span className="text-neutral-500"> of {total}</span> items have the assistant's suggestion
+                  <span className="text-neutral-500"> of {total}</span> items with the assistant's suggestion
                 </>
               ) : (
                 "Loading the assistant's suggestions"
@@ -82,7 +82,7 @@ export function ProgressHeader({
           {decisionsReady ? (
             <>
               <span className="text-xl font-semibold tabular-nums">{tally.undecided}</span>
-              <span className="text-neutral-500"> of {total}</span> {tally.undecided === 1 ? "item has" : "items have"} no decision yet
+              <span className="text-neutral-500"> of {total}</span> items with no decision yet
             </>
           ) : (
             "Loading your decisions"

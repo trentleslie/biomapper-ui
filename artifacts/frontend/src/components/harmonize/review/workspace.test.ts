@@ -18,6 +18,7 @@ import {
   suggestedCount,
   suggestionFacts,
   choiceText,
+  shortChoice,
 } from "./workspace";
 
 const item = (ref: string, kind: "row" | "link", label = ref, extra: Partial<HarmonizeReviewItemSummary> = {}): HarmonizeReviewItemSummary => ({
@@ -140,6 +141,9 @@ describe("words", () => {
     expect(choiceText("same")).toBe("Same thing");
     expect(choiceText("none")).toBe("None of the candidates");
     expect(choiceText(null)).toBe("");
+  });
+  it("shortens choices for the queue's badges", () => {
+    expect(["none", "same", "different", "cannot_tell", "CHEBI:1", null].map(shortChoice)).toEqual(["None", "Same", "Different", "Cannot tell", "CHEBI:1", ""]);
   });
 });
 

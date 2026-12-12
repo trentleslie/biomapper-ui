@@ -46,6 +46,7 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
       {assistant.active && view !== "assistant" && (
         <Note
           tone="info"
+          quiet
           title="The assistant is working"
           testId="assistant-running-elsewhere"
           action={

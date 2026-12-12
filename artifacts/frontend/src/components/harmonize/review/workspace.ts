@@ -250,6 +250,16 @@ export function choiceText(choice: string | null | undefined, candidates: readon
   return c?.name ? `${c.name} (${choice})` : answerText(choice);
 }
 
+/** A choice in a few words, for the queue's badges: the CURIE as it is, link answers and none in one or two words. */
+export function shortChoice(choice: string | null | undefined): string {
+  if (!choice) return "";
+  if (choice === NONE_ANSWER) return "None";
+  if (choice === "same") return "Same";
+  if (choice === "different") return "Different";
+  if (choice === "cannot_tell") return "Cannot tell";
+  return choice;
+}
+
 export function formatScore(score: number | null | undefined): string {
   if (score == null || Number.isNaN(score)) return "no score";
   return score.toFixed(2);
