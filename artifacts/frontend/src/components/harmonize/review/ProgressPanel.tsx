@@ -139,6 +139,8 @@ export function ProgressPanel({
         </div>
       </section>
 
+      <DownloadBox jobId={jobId} />
+
       <section aria-labelledby="items-title" className="rounded border border-neutral-200 bg-white">
         <div className="space-y-2 border-b border-neutral-200 p-4 pb-3">
           <h3 id="items-title" className="text-sm font-semibold text-neutral-900">
@@ -262,7 +264,6 @@ export function ProgressPanel({
         </div>
       </section>
 
-      <DownloadBox jobId={jobId} />
       <p className="px-1 text-xs text-neutral-500">
         Flag items are a separate list, in the Flag items tab. Deciding a review item here changes no flag, identifier or link.
       </p>

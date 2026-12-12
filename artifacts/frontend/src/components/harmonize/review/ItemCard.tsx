@@ -90,6 +90,15 @@ export function ItemCard({
   providerName?: (id: string) => string;
 }) {
   const [expanded, setExpanded] = useState<boolean | null>(null);
+  // The note being written, shared by every control that saves a decision. When the saved note changes (a save, a
+  // refetch), it follows unless the researcher has edited it since.
+  const savedNote = decision?.note ?? "";
+  const [note, setNote] = useState(savedNote);
+  const [syncedNote, setSyncedNote] = useState(savedNote);
+  if (syncedNote !== savedNote) {
+    if (note === syncedNote) setNote(savedNote);
+    setSyncedNote(savedNote);
+  }
   const open = expanded ?? !decision;
   const isLink = item?.kind === "link";
   const label = item?.label ?? itemRef;
@@ -140,7 +149,9 @@ export function ItemCard({
         <div className="space-y-0.5 border-t border-neutral-100 px-4 py-2 text-xs text-neutral-600 [overflow-wrap:anywhere]">
           {suggestion && (
             <p>
-              {who(suggestion, providerName)}: {choiceText(suggestion.choice, nameOf(suggestion.choice))}
+              {suggestion.byAssistant ? "Assistant suggested" : "Suggested outside this app's assistant"}:{" "}
+              <span className="font-medium text-neutral-800">{choiceText(suggestion.choice, nameOf(suggestion.choice))}</span>
+              {suggestion.byAssistant && suggestion.provider ? ` · ${providerName ? providerName(suggestion.provider) : suggestion.provider}${suggestion.model ? ` · ${suggestion.model}` : ""}` : ""}
             </p>
           )}
           {decision?.note && <p>Your note: {decision.note}</p>}
@@ -157,7 +168,7 @@ export function ItemCard({
                 <p className="text-xs font-medium uppercase tracking-wider text-neutral-500">Why it is under review</p>
                 <p className="mt-0.5 text-sm text-neutral-800 [overflow-wrap:anywhere]">{item.reasons.length ? item.reasons.join("; ") : "No reason was given."}</p>
               </div>
-              {isLink ? <LinkEvidence item={item} /> : <RowEvidence jobId={jobId} item={item} suggestion={suggestion} decision={decision} decisions={decisions} decisionsReady={decisionsReady} />}
+              {isLink ? <LinkEvidence item={item} /> : <RowEvidence jobId={jobId} item={item} suggestion={suggestion} decision={decision} decisions={decisions} decisionsReady={decisionsReady} note={note} />}
             </>
           )}
 
@@ -171,6 +182,8 @@ export function ItemCard({
               decisions={decisions}
               decisionsReady={decisionsReady}
               onAsk={onAsk}
+              note={note}
+              setNote={setNote}
             />
           )}
         </div>
@@ -256,6 +269,7 @@ function RowEvidence({
   decision,
   decisions,
   decisionsReady,
+  note,
 }: {
   jobId: string;
   item: HarmonizeReviewItemSummary;
@@ -263,6 +277,7 @@ function RowEvidence({
   decision: ReviewDecision | undefined;
   decisions: Decisions;
   decisionsReady: boolean;
+  note: string;
 }) {
   const cands = useReviewCandidates(jobId, item.ref);
   const list = cands.data?.candidates ?? [];
@@ -272,7 +287,7 @@ function RowEvidence({
   const settleWith = async (answer: string) => {
     setError(null);
     try {
-      await decisions.setDecision(item.ref, { status: "settled", answer, note: decision?.note || null });
+      await decisions.setDecision(item.ref, { status: "settled", answer, note: note.trim() || null });
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -368,6 +383,8 @@ function DecisionControls({
   decisions,
   decisionsReady,
   onAsk,
+  note,
+  setNote,
 }: {
   item: HarmonizeReviewItemSummary;
   suggestion: CardSuggestion | undefined;
@@ -375,14 +392,10 @@ function DecisionControls({
   decisions: Decisions;
   decisionsReady: boolean;
   onAsk?: (ref: string) => void;
+  note: string;
+  setNote: (note: string) => void;
 }) {
   const savedNote = decision?.note ?? "";
-  const [note, setNote] = useState(savedNote);
-  const [syncedNote, setSyncedNote] = useState(savedNote);
-  if (syncedNote !== savedNote) {
-    if (note === syncedNote) setNote(savedNote);
-    setSyncedNote(savedNote);
-  }
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const busy = !decisionsReady || decisions.writing;
