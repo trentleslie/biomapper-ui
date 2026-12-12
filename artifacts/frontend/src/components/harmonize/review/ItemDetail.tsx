@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Sparkles, UserRound } from "lucide-react";
 import {
   getGetHarmonizeReviewItemQueryKey,
@@ -21,7 +21,7 @@ import { useReviewCandidates } from "@/hooks/use-review";
 import { errorMessage, formatWhen } from "@/lib/harmonize";
 import { DECISION_STATUS_LABEL, LINK_ANSWERS, LINK_ANSWER_LABEL, NONE_ANSWER, answerOptions, decisionMatchesText, suggestionAuthor } from "@/lib/review-decisions";
 import { cn } from "@/lib/utils";
-import { LoadingBlock, Mono, Untrusted } from "../common";
+import { Glossary, LoadingBlock, Mono, Untrusted } from "../common";
 import { choiceText, formatScore, reasonText, suggestionFacts } from "./workspace";
 
 type Decisions = ReturnType<typeof useReviewDecisions>;
@@ -52,9 +52,8 @@ export function ItemDetail({
   suggestionsReady,
   decision,
   decisions,
-  assistantActive,
-  hasKey,
-  onAsk,
+  noteDraft,
+  setNoteDraft,
   prev,
   next,
   onOpen,
@@ -67,9 +66,9 @@ export function ItemDetail({
   suggestionsReady: boolean;
   decision: ReviewDecision | undefined;
   decisions: Decisions;
-  assistantActive: boolean;
-  hasKey: boolean;
-  onAsk: () => void;
+  /** An unsaved note typed for this item, kept in the workspace while the tab lives; undefined when there is none. */
+  noteDraft: string | undefined;
+  setNoteDraft: (text: string | undefined) => void;
   prev: HarmonizeReviewItemSummary | null;
   next: HarmonizeReviewItemSummary | null;
   onOpen: (ref: string) => void;
@@ -89,7 +88,7 @@ export function ItemDetail({
           <p className="text-xs text-neutral-500">
             Item {position} of {total} · {isRow ? "Row: a weak match" : "Link: two rows that may differ"}
           </p>
-          <h3 id="item-detail-title" className="text-lg font-semibold text-neutral-900 [overflow-wrap:anywhere]">
+          <h3 id="item-detail-title" tabIndex={-1} className="text-lg font-semibold text-neutral-900 [overflow-wrap:anywhere]">
             <Untrusted value={item.label} />
           </h3>
           <ul className="mt-1 flex flex-wrap gap-1" aria-label="Why it is under review" data-testid="item-reasons">
@@ -155,17 +154,22 @@ export function ItemDetail({
               <SuggestionFacts item={item} suggestion={suggestion} candidates={cands.isSuccess ? candidates : null} link={link} />
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-3">
-              <p className="text-sm text-neutral-500">The assistant has not suggested anything for this item yet.</p>
-              <Button size="sm" variant="secondary" onClick={onAsk} disabled={assistantActive}>
-                {hasKey ? "Ask the assistant about this item" : "Connect the assistant to ask"}
-              </Button>
-            </div>
+            <p className="text-sm text-neutral-500">The assistant has not suggested anything for this item yet.</p>
           )}
         </section>
 
         {/* The researcher's decision */}
-        <DecisionPanel item={item} candidates={candidates} suggestion={suggestion} decision={decision} decisions={decisions} next={next} onOpen={onOpen} />
+        <DecisionPanel
+          item={item}
+          candidates={candidates}
+          suggestion={suggestion}
+          decision={decision}
+          decisions={decisions}
+          noteDraft={noteDraft}
+          setNoteDraft={setNoteDraft}
+          next={next}
+          onOpen={onOpen}
+        />
       </div>
     </article>
   );
@@ -208,6 +212,7 @@ function RowEvidence({
           <dd className="text-neutral-900">{row?.certificateState ? row.certificateState.replace(/_/g, " ") : detail.isLoading ? "Loading" : "Not given"}</dd>
         </div>
       </dl>
+      <Glossary terms={["certificate"]} />
 
       {detail.isError ? (
         <p className="text-sm text-danger">The item's rows did not load: {errorMessage(detail.error)}</p>
@@ -249,7 +254,7 @@ function RowEvidence({
               </thead>
               <tbody>
                 {candidates.slice(0, 10).map((c, i) => (
-                  <tr key={c.curie} className={cn("border-b border-neutral-100 last:border-b-0", c.curie === suggestion?.choice && "bg-info-bg/40")}>
+                  <tr key={`${i}-${c.curie}`} className={cn("border-b border-neutral-100 last:border-b-0", c.curie === suggestion?.choice && "bg-info-bg/40")}>
                     <td className="px-3 py-1.5 align-top tabular-nums text-neutral-400">{i + 1}</td>
                     <td className="min-w-[12rem] px-3 py-1.5 align-top [overflow-wrap:anywhere]">
                       <Untrusted value={c.name} />
@@ -336,6 +341,9 @@ function LinkEvidence({
         <Side title="One side" side={link.a} />
         <Side title="The other side" side={link.b} />
       </div>
+      {(Object.keys(link.a?.certificateStates ?? {}).length > 0 || Object.keys(link.b?.certificateStates ?? {}).length > 0) && (
+        <Glossary terms={["certificate"]} />
+      )}
       {link.bases && link.bases.length > 0 && (
         <p className="text-xs text-neutral-500">
           Linked on: {link.bases.map((b) => b.replace(/_/g, " ")).join(", ")}
@@ -381,6 +389,8 @@ function DecisionPanel({
   suggestion,
   decision,
   decisions,
+  noteDraft,
+  setNoteDraft,
   next,
   onOpen,
 }: {
@@ -389,43 +399,62 @@ function DecisionPanel({
   suggestion: ReviewSuggestion | undefined;
   decision: ReviewDecision | undefined;
   decisions: Decisions;
+  noteDraft: string | undefined;
+  setNoteDraft: (text: string | undefined) => void;
   next: HarmonizeReviewItemSummary | null;
   onOpen: (ref: string) => void;
 }) {
   const isRow = item.kind === "row";
   const options = answerOptions(item.kind, item.engineChoice, candidates);
   const savedNote = decision?.note ?? "";
-  const [note, setNote] = useState(savedNote);
-  const [noteSync, setNoteSync] = useState(savedNote);
-  if (noteSync !== savedNote) {
-    if (note === noteSync) setNote(savedNote);
-    setNoteSync(savedNote);
-  }
+  // The note shown is the unsaved draft when there is one (kept per item in the workspace), else the saved note.
+  const note = noteDraft ?? savedNote;
+  const setNote = (text: string) => setNoteDraft(text === savedNote ? undefined : text);
   const [answer, setAnswer] = useState<string>(isRow && decision?.status === "settled" ? decision.answer ?? "" : "");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const savedRef = useRef<HTMLParagraphElement>(null);
+  // After a save the button pressed may change or go: put focus on the outcome, next to "Decide the next item".
+  useEffect(() => {
+    if (saved) savedRef.current?.focus();
+  }, [saved]);
 
-  const save = async (status: ReviewDecision["status"], ans?: string | null, what?: string) => {
+  const run = async (write: () => Promise<string | null>) => {
+    if (decisions.writing) return;
     setError(null);
     setSaved(null);
     try {
+      const what = await write();
+      if (what) setSaved(what);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+  const save = (status: ReviewDecision["status"], ans?: string | null, what?: string) =>
+    run(async () => {
       await decisions.setDecision(item.ref, { status, answer: status === "settled" ? ans ?? null : null, note: note.trim() || null });
-      setSaved(what ?? "Saved.");
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  };
-  const clear = async () => {
-    setError(null);
-    setSaved(null);
-    try {
+      setNoteDraft(undefined);
+      return what ?? "Saved.";
+    });
+  // The server takes the suggestion current when it saves, not the one this page last loaded.
+  const settleWithSuggestion = () =>
+    run(async () => {
+      const res = await decisions.bulkDecide({ refs: [item.ref], status: "settled", useSuggestion: true, note: note.trim() });
+      if (res.skipped.includes(item.ref)) {
+        setError("This item has no suggestion now, so nothing was saved.");
+        return null;
+      }
+      setNoteDraft(undefined);
+      return "Settled with the assistant's suggestion.";
+    });
+  const clear = () =>
+    run(async () => {
       await decisions.clearDecisions([item.ref]);
-      setSaved("Decision cleared. This item has no decision now.");
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  };
+      return "Decision cleared. This item has no decision now.";
+    });
   const busy = decisions.writing;
+  // Busy buttons stay focusable (aria-disabled, not disabled) so focus is not dropped while a save is going.
+  const busyProps = { "aria-disabled": busy || undefined, className: busy ? "cursor-not-allowed opacity-50" : undefined };
   const noteChanged = (decision?.note ?? "") !== note.trim();
   const matches = decisionMatchesText(decision);
 
@@ -458,9 +487,9 @@ function DecisionPanel({
       <div className="space-y-3">
         {suggestion && (
           <Button
-            disabled={busy}
-            className="h-auto min-h-9 whitespace-normal py-2 text-left [overflow-wrap:anywhere]"
-            onClick={() => save("settled", suggestion.choice, "Settled with the assistant's suggestion.")}
+            aria-disabled={busy || undefined}
+            className={cn("h-auto min-h-9 whitespace-normal py-2 text-left [overflow-wrap:anywhere]", busy && "cursor-not-allowed opacity-50")}
+            onClick={settleWithSuggestion}
             data-testid="accept-suggestion"
           >
             Settle with the assistant's suggestion: {choiceText(suggestion.choice, candidates)}
@@ -486,10 +515,10 @@ function DecisionPanel({
                 </SelectContent>
               </Select>
             </div>
-            <Button variant="secondary" disabled={!answer || busy} onClick={() => save("settled", answer, "Settled.")} data-testid="settle-chosen">
+            <Button variant="secondary" disabled={!answer} {...busyProps} onClick={() => save("settled", answer, "Settled.")} data-testid="settle-chosen">
               Settle
             </Button>
-            <Button variant="secondary" disabled={busy} onClick={() => save("settled", NONE_ANSWER, "Settled as none of the candidates.")}>
+            <Button variant="secondary" {...busyProps} onClick={() => save("settled", NONE_ANSWER, "Settled as none of the candidates.")}>
               None of these
             </Button>
           </div>
@@ -500,7 +529,7 @@ function DecisionPanel({
               {LINK_ANSWERS.map((a) => {
                 const current = decision?.status === "settled" && decision.answer === a;
                 return (
-                  <Button key={a} variant={current ? "default" : "secondary"} aria-pressed={current} disabled={busy} onClick={() => save("settled", a, `Settled: ${LINK_ANSWER_LABEL[a]}.`)}>
+                  <Button key={a} variant={current ? "default" : "secondary"} aria-pressed={current} {...busyProps} onClick={() => save("settled", a, `Settled: ${LINK_ANSWER_LABEL[a]}.`)}>
                     {LINK_ANSWER_LABEL[a]}
                     {suggestion?.choice === a ? " (suggested)" : ""}
                   </Button>
@@ -511,13 +540,13 @@ function DecisionPanel({
         )}
 
         <div className="flex flex-wrap gap-2 border-t border-neutral-200 pt-3">
-          <Button variant={decision?.status === "send_to_expert" ? "default" : "secondary"} aria-pressed={decision?.status === "send_to_expert"} disabled={busy} onClick={() => save("send_to_expert", null, "Sent to an expert.")}>
+          <Button variant={decision?.status === "send_to_expert" ? "default" : "secondary"} aria-pressed={decision?.status === "send_to_expert"} {...busyProps} onClick={() => save("send_to_expert", null, "Sent to an expert.")}>
             Send to an expert
           </Button>
-          <Button variant={decision?.status === "left" ? "default" : "secondary"} aria-pressed={decision?.status === "left"} disabled={busy} onClick={() => save("left", null, "Left for now.")}>
+          <Button variant={decision?.status === "left" ? "default" : "secondary"} aria-pressed={decision?.status === "left"} {...busyProps} onClick={() => save("left", null, "Left for now.")}>
             Leave for now
           </Button>
-          <Button variant="ghost" disabled={!decision || busy} onClick={clear}>
+          <Button variant="ghost" disabled={!decision} {...busyProps} onClick={clear}>
             Clear decision
           </Button>
         </div>
@@ -526,19 +555,19 @@ function DecisionPanel({
           <Label htmlFor="decision-note">Note (saved with your decision)</Label>
           <Textarea id="decision-note" rows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why you decided this, for whoever reads the table later." />
           {decision && noteChanged && (
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => save(decision.status, decision.answer, "Note saved.")} data-testid="save-note">
-              Save the note
+            <Button size="sm" variant="secondary" {...busyProps} onClick={() => save(decision.status, decision.answer, "Decision saved again with the new note.")} data-testid="save-note">
+              Save the decision again with this note
             </Button>
           )}
         </div>
 
-        <div aria-live="polite" className="min-h-5">
+        <div className="min-h-5">
           {saved && (
-            <p className="flex flex-wrap items-center gap-2 text-sm text-success" data-testid="decision-saved">
+            <p ref={savedRef} tabIndex={-1} className="flex flex-wrap items-center gap-2 text-sm text-success" data-testid="decision-saved">
               {saved}
               {next && (
                 <Button size="sm" variant="link" onClick={() => onOpen(next.ref)}>
-                  Next item <ChevronRight aria-hidden />
+                  Decide the next item <ChevronRight aria-hidden />
                 </Button>
               )}
             </p>

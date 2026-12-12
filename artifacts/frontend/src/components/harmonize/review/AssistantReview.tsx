@@ -34,6 +34,9 @@ export interface ChosenProvider {
   model: string | null;
   loading: boolean;
   error: unknown;
+  /** The server's per-run item limit and message limit (50 and 2,000 until the list loads). */
+  maxItems: number;
+  maxMessageChars: number;
 }
 
 /** The provider and model the researcher chose, falling back to the first provider and its default model. */
@@ -43,10 +46,26 @@ export function useChosenProvider(): ChosenProvider {
   const list = q.data?.providers ?? [];
   const provider = list.find((p) => p.id === keys.provider) ?? list[0] ?? null;
   const model = provider ? (provider.models.some((m) => m.id === keys.model) ? keys.model : provider.defaultModel) : null;
-  return { list, provider, model, loading: q.isLoading, error: q.error };
+  return {
+    list,
+    provider,
+    model,
+    loading: q.isLoading,
+    error: q.error,
+    maxItems: q.data?.maxItems ?? 50,
+    maxMessageChars: q.data?.maxMessageChars ?? 2000,
+  };
 }
 
-export function AssistantReview({ run, assistant }: { run: HarmonizeRunStatus; assistant: UseAssistantRun }) {
+export function AssistantReview({
+  run,
+  assistant,
+  flaggedTotal = null,
+}: {
+  run: HarmonizeRunStatus;
+  assistant: UseAssistantRun;
+  flaggedTotal?: number | null;
+}) {
   if (run.kind === "harmonize_results") {
     return (
       <EmptyState
@@ -55,14 +74,13 @@ export function AssistantReview({ run, assistant }: { run: HarmonizeRunStatus; a
       />
     );
   }
-  return <Workspace jobId={run.jobId} assistant={assistant} />;
+  return <Workspace jobId={run.jobId} assistant={assistant} flaggedTotal={flaggedTotal} />;
 }
 
-function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistantRun }) {
+function Workspace({ jobId, assistant, flaggedTotal }: { jobId: string; assistant: UseAssistantRun; flaggedTotal: number | null }) {
   const items = useAllReviewItems(jobId);
   const suggestions = useReviewSuggestions(jobId);
   const decisions = useReviewDecisions(jobId);
-  const providers = useAssistantProviders();
   const chosen = useChosenProvider();
   const keys = useProviderKey();
   const [ws, patch] = useWorkspace(jobId);
@@ -76,11 +94,33 @@ function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistan
     }
   }, [focusStep]);
 
+  const provider = chosen.provider;
+  const hasKey = !!provider && (!provider.needsKey || keys.hasKey(provider.id));
+  const list = items.data?.items;
+  // The first step is chosen once, when the items, suggestions and decisions have loaded, so the screen does not jump
+  // from one step to another as they arrive (S1).
+  const settledLoading = suggestions.isLoading || decisions.isLoading || chosen.loading;
+  useEffect(() => {
+    if (ws.step !== null || !list || settledLoading) return;
+    const tally = reviewTally(list, decisions.byRef);
+    patch({ step: initialStep({ hasKey, suggested: suggestedCount(list, suggestions.byRef), decided: tally.total - tally.undecided }) });
+  }, [ws.step, list, settledLoading, hasKey, decisions.byRef, suggestions.byRef, patch]);
+
+  // When a run ends, its Stop buttons go: if focus went with them, put it on the run's status (or the step heading).
+  const wasActive = useRef(assistant.active);
+  useEffect(() => {
+    if (wasActive.current && !assistant.active) {
+      const lost = !document.activeElement || document.activeElement === document.body;
+      if (lost) (document.getElementById("assistant-run-status") ?? stepHeading.current)?.focus();
+    }
+    wasActive.current = assistant.active;
+  }, [assistant.active]);
+
   if (items.isLoading) return <LoadingBlock lines={6} label="Loading review items" />;
   if (items.isError || !items.data) {
     return <ErrorPanel title="The review items did not load" message={errorMessage(items.error)} onRetry={() => items.refetch()} />;
   }
-  const list = items.data.items;
+  if (!list) return null;
   if (list.length === 0) {
     return (
       <EmptyState
@@ -90,33 +130,31 @@ function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistan
     );
   }
 
-  const provider = chosen.provider;
-  const hasKey = !!provider && (!provider.needsKey || keys.hasKey(provider.id));
+  if (ws.step === null) return <LoadingBlock lines={6} label="Loading your review" />;
+  const step: Step = ws.step;
   const tally = reviewTally(list, decisions.byRef);
   const suggested = suggestedCount(list, suggestions.byRef);
-  const step: Step = ws.step ?? initialStep({ hasKey, suggested, decided: tally.total - tally.undecided });
   const goTo = (s: Step) => {
     patch({ step: s });
     setFocusStep(true);
   };
-  const maxItems = providers.data?.maxItems ?? 50;
-  const maxChars = providers.data?.maxMessageChars ?? 2000;
+  const { maxItems, maxMessageChars: maxChars } = chosen;
 
   const start = (scope: AssistantScope, opts: { message?: string | null; conversationId?: string | null } = {}) => {
     if (!provider || assistant.active) return;
+    patch({ step: "run" });
     assistant.start({ provider: provider.id, model: chosen.model, message: opts.message ?? null, conversationId: opts.conversationId ?? null, scope });
-  };
-  const askAbout = (ref: string) => {
-    if (!hasKey) {
-      goTo("connect");
-      return;
-    }
-    start({ refs: [ref] });
   };
   const lastBadKey = assistant.errors.some((e) => e.kind === "bad_key");
 
   const stepStatus: Record<Step, string> = {
-    connect: !provider ? "Loading providers" : hasKey ? `${provider.label} key set` : "No key yet",
+    connect: !provider
+      ? "Loading providers"
+      : assistant.active
+        ? `${provider.label} key in use by the run`
+        : hasKey
+          ? `${provider.label} key set`
+          : "No key yet",
     run: assistant.active
       ? assistant.progress
         ? `Working: ${assistant.progress.handled} of ${assistant.progress.listed}`
@@ -143,6 +181,7 @@ function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistan
         tally={tally}
         decisionsReady={decisions.isSuccess}
         assistant={assistant}
+        flaggedTotal={flaggedTotal}
       />
 
       <nav aria-label="Assistant review steps" data-testid="review-steps">
@@ -150,14 +189,17 @@ function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistan
           {STEPS.map((s, i) => {
             const current = s.id === step;
             const done = stepDone[s.id];
+            // The provider and key cannot change while a run is going (as "Change provider or key" in step 2).
+            const locked = s.id === "connect" && assistant.active && !current;
             return (
               <li key={s.id} className="min-w-0">
                 <button
                   type="button"
                   onClick={() => goTo(s.id)}
+                  disabled={locked}
                   aria-current={current ? "step" : undefined}
                   className={cn(
-                    "flex w-full items-start gap-3 rounded border px-3 py-2 text-left",
+                    "flex w-full items-start gap-3 rounded border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-60",
                     current ? "border-ph-navy bg-neutral-100" : "border-neutral-200 bg-white hover:bg-neutral-50",
                   )}
                 >
@@ -190,11 +232,19 @@ function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistan
       </h2>
 
       {step === "connect" && (
-        <ConnectStep chosen={chosen} badKey={lastBadKey && !assistant.active} onReady={() => goTo("run")} onSkip={() => goTo("decide")} />
+        <ConnectStep
+          chosen={chosen}
+          badKey={lastBadKey && !assistant.active}
+          onKeyApplied={() => {
+            // A new key starts clean: the last run's "key rejected" state belongs to the old key (S2).
+            if (!assistant.active) assistant.reset();
+          }}
+          onReady={() => goTo("run")}
+          onSkip={() => goTo("decide")}
+        />
       )}
       {step === "run" && (
         <RunStep
-          jobId={jobId}
           items={list}
           suggestions={suggestions.byRef}
           chosen={chosen}
@@ -219,7 +269,6 @@ function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistan
           maxItems={maxItems}
           ws={ws}
           patch={patch}
-          askAbout={askAbout}
           goTo={goTo}
         />
       )}
@@ -231,7 +280,19 @@ function Workspace({ jobId, assistant }: { jobId: string; assistant: UseAssistan
 // Step 1: provider, model and key
 // ---------------------------------------------------------------------------
 
-function ConnectStep({ chosen, badKey, onReady, onSkip }: { chosen: ChosenProvider; badKey: boolean; onReady: () => void; onSkip: () => void }) {
+function ConnectStep({
+  chosen,
+  badKey,
+  onKeyApplied,
+  onReady,
+  onSkip,
+}: {
+  chosen: ChosenProvider;
+  badKey: boolean;
+  onKeyApplied: () => void;
+  onReady: () => void;
+  onSkip: () => void;
+}) {
   const keys = useProviderKey();
   const { list, provider, model, loading, error } = chosen;
   const [draft, setDraft] = useState("");
@@ -253,6 +314,7 @@ function ConnectStep({ chosen, badKey, onReady, onSkip }: { chosen: ChosenProvid
     keys.setKey(provider.id, draft);
     setDraft("");
     setReplacing(false);
+    onKeyApplied();
     onReady();
   };
 
@@ -381,7 +443,7 @@ function ConnectStep({ chosen, badKey, onReady, onSkip }: { chosen: ChosenProvid
           )}
 
           <div className="flex flex-wrap items-center gap-3 border-t border-neutral-200 pt-4">
-            <Button onClick={onReady} disabled={!has && provider.needsKey}>
+            <Button onClick={onReady} disabled={(!has && provider.needsKey) || badKey}>
               Next: run the assistant
             </Button>
             <Button variant="link" onClick={onSkip}>

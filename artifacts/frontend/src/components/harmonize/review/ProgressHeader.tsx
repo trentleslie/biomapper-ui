@@ -23,6 +23,7 @@ export function ProgressHeader({
   tally,
   decisionsReady,
   assistant,
+  flaggedTotal = null,
 }: {
   total: number;
   suggested: number;
@@ -30,6 +31,8 @@ export function ProgressHeader({
   tally: ReviewTally;
   decisionsReady: boolean;
   assistant: UseAssistantRun;
+  /** Flag items flagged on this run (a separate list), when known. */
+  flaggedTotal?: number | null;
 }) {
   const running = assistant.active;
   const p = assistant.progress;
@@ -48,7 +51,7 @@ export function ProgressHeader({
         </div>
         {running ? (
           <>
-            <p className="flex items-center gap-2 text-sm text-neutral-900" aria-live="polite" data-testid="assistant-progress">
+            <p className="flex items-center gap-2 text-sm text-neutral-900" data-testid="assistant-progress">
               <Loader2 aria-hidden className="h-4 w-4 animate-spin text-ph-navy motion-reduce:animate-none" />
               {assistant.status === "starting"
                 ? "Starting the assistant"
@@ -113,9 +116,12 @@ export function ProgressHeader({
             No decision <span className="font-semibold tabular-nums">{tally.undecided}</span>
           </li>
         </ul>
-        <p className="text-xs text-neutral-500">
-          {tally.send_to_expert > 0 ? `${plural(tally.send_to_expert, "item")} on the list for expert review. ` : ""}
+        <p className="text-xs text-neutral-500" data-testid="flags-separate">
+          {tally.send_to_expert > 0 ? `${plural(tally.send_to_expert, "item")} sent to an expert here. ` : ""}
           Decisions are records only: they change no identifier, link or flag.
+          {flaggedTotal != null
+            ? ` Flags are a separate list: ${plural(flaggedTotal, "item")} flagged in Flag items, not counted here.`
+            : " Flags are a separate list, in Flag items, not counted here."}
         </p>
       </div>
     </section>

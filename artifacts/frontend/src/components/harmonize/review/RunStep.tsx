@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { ArrowRight, Loader2, Play, Square } from "lucide-react";
 import type { AssistantScope, HarmonizeReviewItemSummary, ReviewSuggestion } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
@@ -6,9 +6,9 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import type { UseAssistantRun } from "@/hooks/use-assistant-run";
-import { errorMessage, plural } from "@/lib/harmonize";
+import { plural } from "@/lib/harmonize";
 import { cn } from "@/lib/utils";
-import { ErrorPanel, Note, Panel } from "../common";
+import { Note, Panel } from "../common";
 import type { ChosenProvider } from "./AssistantReview";
 import {
   ERROR_TITLE,
@@ -52,7 +52,6 @@ export function RunStep({
   start,
   goTo,
 }: {
-  jobId: string;
   items: HarmonizeReviewItemSummary[];
   suggestions: Map<string, ReviewSuggestion>;
   chosen: ChosenProvider;
@@ -67,7 +66,12 @@ export function RunStep({
 }) {
   const { provider, model } = chosen;
   const modelLabel = provider?.models.find((m) => m.id === model)?.label ?? model ?? "";
-  const preview = scopePreview(ws.scope, items, suggestions, ws.checked, maxItems);
+  // Scope counts over every item, once per change of the items, suggestions or checked items (large runs, S8).
+  const counts = useMemo(
+    () => new Map(SCOPES.map((s) => [s.id, scopePreview(s.id, items, suggestions, ws.checked, maxItems)])),
+    [items, suggestions, ws.checked, maxItems],
+  );
+  const preview = counts.get(ws.scope) ?? scopePreview(ws.scope, items, suggestions, ws.checked, maxItems);
   const canContinue = !!assistant.conversationId && !assistant.active;
   const blocker = startBlocker({
     active: assistant.active,
@@ -98,7 +102,7 @@ export function RunStep({
   };
 
   // Several items can carry the same label: name each by its place in the run's impact order too.
-  const labels = new Map<string, string>(items.map((i, n) => [i.ref, `item ${n + 1} (${i.label || "no name"})`]));
+  const labels = useMemo(() => new Map<string, string>(items.map((i, n) => [i.ref, `item ${n + 1} (${i.label || "no name"})`])), [items]);
   const keyRejected = assistant.errors.some((e) => e.kind === "bad_key");
 
   return (
@@ -109,7 +113,6 @@ export function RunStep({
         description={`It reads each listed item and its stored evidence, then records a suggestion with a reason. It never decides: you do. One run lists at most ${maxItems} items.`}
       >
         <div className="space-y-5">
-          {chosen.error ? <ErrorPanel title="The provider list did not load" message={errorMessage(chosen.error)} /> : null}
           <p className="text-sm text-neutral-700">
             Using <strong className="font-semibold text-neutral-900">{provider?.label ?? "no provider"}</strong>
             {modelLabel ? <>, {modelLabel}</> : null}.{" "}
@@ -124,7 +127,7 @@ export function RunStep({
             <div className="grid gap-2 sm:grid-cols-2">
               {SCOPES.map((s) => {
                 const on = ws.scope === s.id;
-                const count = scopePreview(s.id, items, suggestions, ws.checked, maxItems).matching;
+                const count = counts.get(s.id)?.matching ?? 0;
                 return (
                   <label
                     key={s.id}
@@ -210,7 +213,8 @@ export function RunStep({
           <RunStatus assistant={assistant} maxItems={maxItems} />
 
           {assistant.requestError && (
-            <Note tone="danger" title="The assistant run did not complete" testId="assistant-request-error">
+            // A refusal before the run's started event (a 409 for a second run, a missing key) means it never began.
+            <Note tone="danger" title={assistant.started ? "The assistant run did not complete" : "The assistant run did not start"} testId="assistant-request-error">
               {assistant.requestError}
             </Note>
           )}
@@ -262,9 +266,12 @@ export function RunStep({
 
 function RunStatus({ assistant, maxItems }: { assistant: UseAssistantRun; maxItems: number }) {
   const p = assistant.progress;
-  if (assistant.status === "idle") return null;
-  const text =
-    assistant.status === "starting"
+  // The status line is the one live region of a run: it is always in the page, so its start, stop and finish are
+  // announced; the counts below it are not (S7).
+  const idle = assistant.status === "idle";
+  const text = idle
+    ? ""
+    : assistant.status === "starting"
       ? "Starting the assistant."
       : assistant.status === "stopping"
         ? "Stopping. Suggestions already recorded are kept."
@@ -276,8 +283,8 @@ function RunStatus({ assistant, maxItems }: { assistant: UseAssistantRun; maxIte
               ? "The run was stopped. Suggestions it recorded are kept."
               : "The run ended with a problem. Suggestions it recorded are kept.";
   return (
-    <div className="space-y-2 rounded border border-neutral-200 bg-neutral-50 p-4" data-testid="assistant-status">
-      <p className="flex items-center gap-2 text-sm font-medium text-neutral-900" aria-live="polite">
+    <div className={idle ? undefined : "space-y-2 rounded border border-neutral-200 bg-neutral-50 p-4"} data-testid={idle ? undefined : "assistant-status"}>
+      <p id="assistant-run-status" tabIndex={-1} className={idle ? "sr-only" : "flex items-center gap-2 text-sm font-medium text-neutral-900"} aria-live="polite">
         {assistant.active && <Loader2 aria-hidden className="h-4 w-4 animate-spin text-ph-navy motion-reduce:animate-none" />}
         {text}
       </p>

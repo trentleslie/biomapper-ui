@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Download, ListChecks, Loader2, Search } from "lucide-react";
-import type { HarmonizeReviewItemSummary } from "@workspace/api-client-react";
+import type { HarmonizeReviewItemSummary, ReviewDecisionStatus } from "@workspace/api-client-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,17 +8,32 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useEnv } from "@/contexts/env-context";
 import type { UseAssistantRun } from "@/hooks/use-assistant-run";
-import type { useReviewDecisions, useReviewSuggestions } from "@/hooks/use-review";
+import { BatchWriteError, type useReviewDecisions, type useReviewSuggestions } from "@/hooks/use-review";
 import { errorMessage, plural, type ExportFormat } from "@/lib/harmonize";
 import { fetchExport, saveFile } from "@/lib/harmonize-export";
 import { DECISION_STATUS_LABEL, answerText } from "@/lib/review-decisions";
 import { cn } from "@/lib/utils";
-import { EmptyState, ErrorPanel, Mono, Note, Panel } from "../common";
+import { EmptyState, ErrorPanel, Mono, Note, Pager, Panel, TABLE_PAGE } from "../common";
 import { ItemDetail } from "./ItemDetail";
-import { DEFAULT_FILTER, filterQueue, shortChoice, isFiltered, neighbour, type QueueFilter, type Step, type WorkspaceState } from "./workspace";
+import {
+  DEFAULT_FILTER,
+  bulkOutcome,
+  bulkPlan,
+  filterQueue,
+  isFiltered,
+  neighbour,
+  partialOutcome,
+  reasonText,
+  reasonsIn,
+  shortChoice,
+  type QueueFilter,
+  type Step,
+  type WorkspaceState,
+} from "./workspace";
 
 type Suggestions = ReturnType<typeof useReviewSuggestions>;
 type Decisions = ReturnType<typeof useReviewDecisions>;
+type Patch = (p: Partial<WorkspaceState> | ((s: WorkspaceState) => Partial<WorkspaceState>)) => void;
 
 const DECISION_FILTERS: [QueueFilter["decision"], string][] = [
   ["all", "Any decision"],
@@ -31,7 +46,14 @@ const SUGGESTION_FILTERS: [QueueFilter["suggestion"], string][] = [
   ["all", "With or without"],
   ["with", "Has a suggestion"],
   ["without", "No suggestion yet"],
+  ["candidate", "Suggests a candidate"],
+  ["none", "Suggests none of the candidates"],
+  ["same", "Suggests same thing"],
+  ["different", "Suggests different things"],
+  ["cannot_tell", "Suggests cannot tell"],
 ];
+
+type BulkMessage = { tone: "success" | "danger"; text: string; retry?: { label: string; run: () => void } };
 
 export function DecideStep({
   jobId,
@@ -43,7 +65,6 @@ export function DecideStep({
   maxItems,
   ws,
   patch,
-  askAbout,
   goTo,
 }: {
   jobId: string;
@@ -54,26 +75,59 @@ export function DecideStep({
   hasKey: boolean;
   maxItems: number;
   ws: WorkspaceState;
-  patch: (p: Partial<WorkspaceState> | ((s: WorkspaceState) => Partial<WorkspaceState>)) => void;
-  askAbout: (ref: string) => void;
+  patch: Patch;
   goTo: (s: Step) => void;
 }) {
-  const [bulkMessage, setBulkMessage] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
+  const [bulkMessage, setBulkMessage] = useState<BulkMessage | null>(null);
+  const [includeDecided, setIncludeDecided] = useState(false);
+  const [confirm, setConfirm] = useState<"include" | "clear" | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const allCheck = useRef<HTMLInputElement>(null);
+  const focusAfter = useRef<{ ref: string; where: "row" | "detail" } | null>(null);
 
-  const position = new Map(items.map((it, i) => [it.ref, i + 1]));
-  const shown = filterQueue(items, ws.filter, suggestions.byRef, decisions.byRef);
-  const checked = new Set(ws.checked);
-  const shownChecked = shown.filter((i) => checked.has(i.ref)).length;
+  const position = useMemo(() => new Map(items.map((it, i) => [it.ref, i + 1])), [items]);
+  const counts = useMemo(
+    () => ({ row: items.filter((i) => i.kind === "row").length, link: items.filter((i) => i.kind === "link").length }),
+    [items],
+  );
+  const reasons = useMemo(() => reasonsIn(items), [items]);
+  const shown = useMemo(
+    () => filterQueue(items, ws.filter, suggestions.byRef, decisions.byRef),
+    [items, ws.filter, suggestions.byRef, decisions.byRef],
+  );
+  const plan = useMemo(() => bulkPlan(ws.checked, shown, decisions.byRef), [ws.checked, shown, decisions.byRef]);
+  const checked = useMemo(() => new Set(ws.checked), [ws.checked]);
+  const opened = useMemo(() => new Set(ws.opened), [ws.opened]);
+  const shownChecked = plan.visible.length;
   const decisionsReady = decisions.isSuccess;
   const open = items.find((i) => i.ref === ws.openRef) ?? null;
+
+  // The queue in pages, so a large run stays quick (S8).
+  const pageStart = Math.min(ws.queueOffset, Math.max(0, Math.floor((shown.length - 1) / TABLE_PAGE) * TABLE_PAGE));
+  const page = shown.slice(pageStart, pageStart + TABLE_PAGE);
+  // One Tab stop for the whole list: the open item's row when it is on this page, else the first row (S9).
+  const tabStop = page.some((i) => i.ref === ws.openRef) ? ws.openRef : (page[0]?.ref ?? null);
 
   useEffect(() => {
     if (allCheck.current) allCheck.current.indeterminate = shownChecked > 0 && shownChecked < shown.length;
   }, [shownChecked, shown.length]);
 
-  const setFilter = (f: Partial<QueueFilter>) => patch((s) => ({ filter: { ...s.filter, ...f } }));
+  // Remember which items were opened (from the list, the detail or the activity feed), for the bulk bar's caution.
+  useEffect(() => {
+    const ref = ws.openRef;
+    if (ref) patch((s) => (s.opened.includes(ref) ? {} : { opened: [...s.opened, ref] }));
+  }, [ws.openRef, patch]);
+
+  // Move focus once the item asked for is rendered: its row in the list, or the detail's heading.
+  useEffect(() => {
+    const f = focusAfter.current;
+    if (!f || f.ref !== ws.openRef) return;
+    focusAfter.current = null;
+    if (f.where === "row") listRef.current?.querySelector<HTMLButtonElement>(`[data-ref="${CSS.escape(f.ref)}"]`)?.focus();
+    else document.getElementById("item-detail-title")?.focus();
+  });
+
+  const setFilter = (f: Partial<QueueFilter>) => patch((s) => ({ filter: { ...s.filter, ...f }, queueOffset: 0 }));
   const toggle = (ref: string) =>
     patch((s) => ({ checked: s.checked.includes(ref) ? s.checked.filter((r) => r !== ref) : [...s.checked, ref] }));
   const toggleShown = () =>
@@ -83,36 +137,84 @@ export function DecideStep({
       else for (const i of shown) refs.add(i.ref);
       return { checked: items.filter((i) => refs.has(i.ref)).map((i) => i.ref) };
     });
-  const openItem = (ref: string, focus = false) => {
-    patch({ openRef: ref });
-    if (focus) {
-      requestAnimationFrame(() => listRef.current?.querySelector<HTMLButtonElement>(`[data-ref="${CSS.escape(ref)}"]`)?.focus());
-    }
+  const openItem = (ref: string, focus: "row" | "detail" | false = false) => {
+    const at = shown.findIndex((i) => i.ref === ref);
+    patch({ openRef: ref, ...(at >= 0 ? { queueOffset: Math.floor(at / TABLE_PAGE) * TABLE_PAGE } : {}) });
+    if (focus) focusAfter.current = { ref, where: focus };
   };
   const onRowKey = (e: KeyboardEvent<HTMLButtonElement>, ref: string) => {
+    if (e.key === " ") {
+      // Space checks or unchecks the item; it does not open it.
+      e.preventDefault();
+      if (!e.repeat) toggle(ref);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      openItem(ref, "detail");
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
     const next =
       e.key === "Home" ? shown[0] : e.key === "End" ? shown[shown.length - 1] : neighbour(shown, ref, e.key === "ArrowDown" ? 1 : -1);
-    if (next) openItem(next.ref, true);
+    if (next) openItem(next.ref, "row");
   };
 
-  const bulk = async (label: string, fn: () => Promise<{ skipped?: string[] } | unknown>) => {
+  const finishBulk = () => {
+    setIncludeDecided(false);
+    setConfirm(null);
+  };
+  /** One status on many items, in batches; a failure part way says what was saved and offers the rest again (#64). */
+  const decideMany = async (label: string, status: ReviewDecisionStatus, useSuggestion: boolean, refs: string[], kept: number) => {
     setBulkMessage(null);
-    const n = ws.checked.length;
     try {
-      const res = (await fn()) as { skipped?: string[] } | undefined;
-      const skipped = res?.skipped?.length ?? 0;
-      setBulkMessage({
-        tone: "success",
-        text: `${label}: ${plural(n - skipped, "item")} done.${skipped ? ` ${plural(skipped, "item")} had no suggestion and ${skipped === 1 ? "was" : "were"} skipped.` : ""}`,
-      });
+      const res = await decisions.bulkDecide({ refs, status, ...(useSuggestion ? { useSuggestion: true } : {}) });
+      setBulkMessage({ tone: "success", text: bulkOutcome(label, refs.length - res.skipped.length, res.skipped.length, kept) });
     } catch (err) {
-      setBulkMessage({ tone: "danger", text: `${label} did not complete: ${errorMessage(err)}` });
+      if (err instanceof BatchWriteError && err.done.length > 0) {
+        const remaining = err.remaining;
+        setBulkMessage({
+          tone: "danger",
+          text: partialOutcome(label, "saved", err.done.length - err.skipped.length, remaining.length, err.message),
+          retry: { label: `Retry the ${plural(remaining.length, "remaining item")}`, run: () => void decideMany(label, status, useSuggestion, remaining, 0) },
+        });
+      } else {
+        setBulkMessage({ tone: "danger", text: `${label} did not complete: ${errorMessage(err)}` });
+      }
+    } finally {
+      finishBulk();
     }
   };
-  const refs = ws.checked;
-  const bulkOff = !refs.length || !decisionsReady || decisions.writing;
+  const clearMany = async (refs: string[]) => {
+    const label = "Clear decisions";
+    setBulkMessage(null);
+    try {
+      await decisions.clearDecisions(refs);
+      setBulkMessage({ tone: "success", text: `Decisions cleared on ${plural(refs.length, "item")}. They have no decision now.` });
+    } catch (err) {
+      if (err instanceof BatchWriteError && err.done.length > 0) {
+        const remaining = err.remaining;
+        setBulkMessage({
+          tone: "danger",
+          text: partialOutcome(label, "cleared", err.done.length, remaining.length, err.message),
+          retry: { label: `Retry the ${plural(remaining.length, "remaining item")}`, run: () => void clearMany(remaining) },
+        });
+      } else {
+        setBulkMessage({ tone: "danger", text: `${label} did not complete: ${errorMessage(err)}` });
+      }
+    } finally {
+      finishBulk();
+    }
+  };
+
+  // Bulk acts on checked items the filters show, and by default only on those with no decision yet (B1, S4).
+  const targets = includeDecided ? plan.visible : plan.undecided;
+  const kept = includeDecided ? 0 : plan.decided.length;
+  const unopened = targets.filter((r) => !opened.has(r)).length;
+  const bulkOff = !targets.length || !decisionsReady || decisions.writing;
+  const decideBulk = (label: string, status: ReviewDecisionStatus, useSuggestion = false) =>
+    void decideMany(label, status, useSuggestion, targets, kept);
 
   return (
     <div className="space-y-5">
@@ -137,12 +239,12 @@ export function DecideStep({
                   onClick={() => setFilter({ kind: k })}
                   className={cn(
                     // The selected look uses a ring, which would replace the global focus mark: restate the focus mark
-                    // after it so the selected segment shows focus too (B-03).
+                    // after it so the selected segment shows focus too.
                     "rounded px-2 py-1 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ph-navy focus-visible:ring-offset-2",
                     ws.filter.kind === k ? "bg-white text-ph-navy shadow-sm ring-1 ring-neutral-200" : "text-neutral-700 hover:bg-white",
                   )}
                 >
-                  {k === "all" ? `All ${items.length}` : k === "row" ? `Rows ${items.filter((i) => i.kind === "row").length}` : `Links ${items.filter((i) => i.kind === "link").length}`}
+                  {k === "all" ? `All ${items.length}` : k === "row" ? `Rows ${counts.row}` : `Links ${counts.link}`}
                 </button>
               ))}
             </div>
@@ -173,6 +275,20 @@ export function DecideStep({
                   </SelectContent>
                 </Select>
               </div>
+              <div className="col-span-2 space-y-1">
+                <Label htmlFor="queue-reason" className="text-xs text-neutral-500">Why under review</Label>
+                <Select value={ws.filter.reason} onValueChange={(v) => setFilter({ reason: v })}>
+                  <SelectTrigger id="queue-reason" aria-label="Filter by why under review" className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Any reason</SelectItem>
+                    {reasons.map((r) => (
+                      <SelectItem key={r} value={r}>{reasonText(r)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <div className="relative">
               <Search aria-hidden className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-neutral-400" />
@@ -190,116 +306,213 @@ export function DecideStep({
                 <input ref={allCheck} type="checkbox" className="accent-ph-navy" checked={shown.length > 0 && shownChecked === shown.length} onChange={toggleShown} disabled={!shown.length} />
                 Check all shown
               </label>
-              <span aria-live="polite" data-testid="queue-count">
+              <span data-testid="queue-count">
                 {shown.length} of {items.length} shown
                 {isFiltered(ws.filter) && (
-                  <Button variant="link" className="ml-2 text-xs" onClick={() => patch({ filter: DEFAULT_FILTER })}>
+                  <Button variant="link" className="ml-2 text-xs" onClick={() => patch({ filter: DEFAULT_FILTER, queueOffset: 0 })}>
                     Show all
                   </Button>
                 )}
               </span>
             </div>
 
-            {refs.length > 0 && (
+            {ws.checked.length > 0 && (
               <div className="space-y-2 rounded border border-ph-navy/30 bg-neutral-100 p-3" data-testid="bulk-bar">
-                <p className="flex items-center gap-2 text-sm font-medium text-neutral-900">
+                <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-neutral-900" data-testid="bulk-count">
                   <ListChecks aria-hidden className="h-4 w-4 text-ph-navy" />
-                  {plural(refs.length, "item")} checked
+                  {plural(ws.checked.length, "item")} checked
+                  {plan.hidden.length > 0 && <span className="font-normal text-neutral-700">, {plan.hidden.length} hidden by filters</span>}
                   {decisions.writing && <Loader2 aria-label="Saving" className="h-4 w-4 animate-spin text-neutral-500 motion-reduce:animate-none" />}
                 </p>
+                {plan.hidden.length > 0 && (
+                  <p className="text-xs text-neutral-700">
+                    Bulk actions act only on the checked items shown.{" "}
+                    <Button
+                      variant="link"
+                      className="h-auto p-0 text-xs"
+                      onClick={() => patch((s) => ({ checked: s.checked.filter((r) => !plan.hidden.includes(r)) }))}
+                    >
+                      Uncheck the {plural(plan.hidden.length, "hidden item")}
+                    </Button>
+                  </p>
+                )}
+
+                {plan.decided.length > 0 && (
+                  <div className="text-xs text-neutral-700" data-testid="bulk-decided">
+                    {confirm === "include" ? (
+                      <div className="space-y-2 rounded border border-warning-border bg-warning-bg p-2">
+                        <p className="text-neutral-900">
+                          {plural(plan.decided.length, "item")} already decided: {plan.decided.length === 1 ? "its" : "their"} decision will be replaced by the next
+                          bulk action. Notes are kept.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button size="sm" variant="secondary" onClick={() => { setIncludeDecided(true); setConfirm(null); }}>
+                            Include the {plural(plan.decided.length, "decided item")}
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setConfirm(null)}>
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    ) : includeDecided ? (
+                      <p>
+                        The next bulk action replaces the decision on the {plural(plan.decided.length, "item")} already decided.{" "}
+                        <Button variant="link" className="h-auto p-0 text-xs" onClick={() => setIncludeDecided(false)}>
+                          Keep their decisions
+                        </Button>
+                      </p>
+                    ) : (
+                      <p>
+                        {plan.decided.length} of the checked items shown already {plan.decided.length === 1 ? "has a decision; it is" : "have a decision; they are"} kept.{" "}
+                        <Button variant="link" className="h-auto p-0 text-xs" onClick={() => setConfirm("include")}>
+                          Replace {plan.decided.length === 1 ? "it" : "them"} too
+                        </Button>
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <p className="text-xs text-neutral-700" data-testid="bulk-caution">
+                  Suggestions can be wrong: check the evidence first.{" "}
+                  {targets.length === 0
+                    ? "No checked item shown is left to decide."
+                    : unopened === 0
+                      ? "You have opened every item this would decide."
+                      : `You have not opened ${unopened} of the ${plural(targets.length, "item")} this would decide.`}
+                </p>
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" disabled={bulkOff} onClick={() => bulk("Settled with the assistant's suggestion", () => decisions.bulkDecide({ refs, status: "settled", useSuggestion: true }))}>
-                    Settle with the suggestions
+                  <Button size="sm" disabled={bulkOff} onClick={() => decideBulk("Settled with the assistant's suggestion", "settled", true)}>
+                    Settle checked items with their suggestions
                   </Button>
-                  <Button size="sm" variant="secondary" disabled={bulkOff} onClick={() => bulk("Sent to an expert", () => decisions.bulkDecide({ refs, status: "send_to_expert" }))}>
-                    Send to an expert
+                  <Button size="sm" variant="secondary" disabled={bulkOff} onClick={() => decideBulk("Sent to an expert", "send_to_expert")}>
+                    Send checked items to an expert
                   </Button>
-                  <Button size="sm" variant="secondary" disabled={bulkOff} onClick={() => bulk("Left", () => decisions.bulkDecide({ refs, status: "left" }))}>
-                    Leave
-                  </Button>
-                  <Button size="sm" variant="secondary" disabled={bulkOff} onClick={() => bulk("Decisions cleared", () => decisions.clearDecisions(refs))}>
-                    Clear decisions
+                  <Button size="sm" variant="secondary" disabled={bulkOff} onClick={() => decideBulk("Left", "left")}>
+                    Leave checked items
                   </Button>
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={assistant.active || refs.length > maxItems}
-                    title={refs.length > maxItems ? `One run lists at most ${maxItems} items` : undefined}
+                    disabled={!plan.decided.length || !decisionsReady || decisions.writing}
+                    onClick={() => setConfirm("clear")}
+                  >
+                    Clear decisions on checked items
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={assistant.active || ws.checked.length > maxItems}
+                    title={ws.checked.length > maxItems ? `One run lists at most ${maxItems} items` : undefined}
                     onClick={() => {
                       patch({ scope: "checked" });
                       goTo(hasKey ? "run" : "connect");
                     }}
                   >
-                    Ask the assistant about these
+                    Ask the assistant about checked items
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => patch({ checked: [] })}>
                     Uncheck all
                   </Button>
                 </div>
+                {confirm === "clear" && (
+                  <div className="space-y-2 rounded border border-warning-border bg-warning-bg p-2 text-xs" data-testid="bulk-clear-confirm">
+                    <p className="text-neutral-900">
+                      Clear the {plural(plan.decided.length, "decision")} on the checked items shown? Each answer and note is removed.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" variant="secondary" disabled={decisions.writing} onClick={() => void clearMany(plan.decided)}>
+                        Clear {plural(plan.decided.length, "decision")}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirm(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             {bulkMessage && (
-              <p role="status" className={cn("text-sm", bulkMessage.tone === "danger" ? "text-danger" : "text-success")} data-testid="bulk-message">
-                {bulkMessage.text}
-              </p>
+              <div role="status" className="space-y-1" data-testid="bulk-message">
+                <p className={cn("text-sm", bulkMessage.tone === "danger" ? "text-danger" : "text-success")}>{bulkMessage.text}</p>
+                {bulkMessage.retry && (
+                  <Button size="sm" variant="secondary" disabled={decisions.writing} onClick={bulkMessage.retry.run}>
+                    {bulkMessage.retry.label}
+                  </Button>
+                )}
+              </div>
             )}
 
             {shown.length === 0 ? (
               <EmptyState compact title="No item matches" description="Change the filters or the search to see more items." />
             ) : (
-              <ul ref={listRef} aria-label="Review items" className="scroll-visible max-h-[34rem] divide-y divide-neutral-100 rounded border border-neutral-200" data-testid="review-queue">
-                {shown.map((it) => {
-                  const s = suggestions.byRef.get(it.ref);
-                  const d = decisions.byRef.get(it.ref);
-                  const isOpen = it.ref === ws.openRef;
-                  const pos = position.get(it.ref) ?? 0;
-                  return (
-                    <li key={it.ref} className={cn("flex items-stretch", isOpen ? "bg-neutral-100" : "bg-white")} data-testid="queue-item">
-                      <span className={cn("w-1 shrink-0", isOpen ? "bg-ph-navy" : "bg-transparent")} aria-hidden />
-                      <label className="flex items-center px-2">
-                        <input
-                          type="checkbox"
-                          aria-label={`Check item ${pos}, ${it.label}`}
-                          checked={checked.has(it.ref)}
-                          onChange={() => toggle(it.ref)}
-                          className="accent-ph-navy"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        data-ref={it.ref}
-                        aria-current={isOpen ? "true" : undefined}
-                        aria-label={`Item ${pos}: ${it.kind === "link" ? "link" : "row"} ${it.label}. ${s ? `Assistant suggests ${answerText(s.choice)}` : "No suggestion"}. ${d ? DECISION_STATUS_LABEL[d.status] : "No decision"}.`}
-                        onClick={() => openItem(it.ref)}
-                        onKeyDown={(e) => onRowKey(e, it.ref)}
-                        className="min-w-0 flex-1 px-2 py-2 text-left hover:bg-neutral-50 focus-visible:ring-inset focus-visible:ring-offset-0"
-                      >
-                        <span className="flex items-baseline gap-2">
-                          <span className="w-6 shrink-0 text-xs tabular-nums text-neutral-400">{pos}</span>
-                          <span className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-900">{it.label || "No name"}</span>
-                          <span className="shrink-0 text-xs text-neutral-500">{it.kind === "link" ? "Link" : "Row"}</span>
-                        </span>
-                        <span className="mt-1 flex flex-wrap items-center gap-1 pl-8">
-                          {!suggestions.isSuccess ? null : s ? (
-                            <Badge variant="info" className="max-w-full truncate">Assistant: {shortChoice(s.choice)}</Badge>
-                          ) : (
-                            <Badge variant="neutral" className="text-neutral-500">No suggestion</Badge>
-                          )}
-                          {!decisionsReady ? null : d ? (
-                            <Badge variant={d.status === "settled" ? "success" : d.status === "send_to_expert" ? "warning" : "neutral"}>
-                              {d.status === "settled" ? `You: ${shortChoice(d.answer)}` : DECISION_STATUS_LABEL[d.status]}
-                            </Badge>
-                          ) : (
-                            <Badge variant="neutral" className="border-dashed bg-white text-neutral-500">No decision</Badge>
-                          )}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+              <>
+                <ul ref={listRef} aria-label="Review items" className="scroll-visible max-h-[34rem] divide-y divide-neutral-100 rounded border border-neutral-200" data-testid="review-queue">
+                  {page.map((it) => {
+                    const s = suggestions.byRef.get(it.ref);
+                    const d = decisions.byRef.get(it.ref);
+                    const isOpen = it.ref === ws.openRef;
+                    const isChecked = checked.has(it.ref);
+                    const pos = position.get(it.ref) ?? 0;
+                    return (
+                      <li key={it.ref} className={cn("flex items-stretch", isOpen ? "bg-neutral-100" : "bg-white")} data-testid="queue-item">
+                        <span className={cn("w-1 shrink-0", isOpen ? "bg-ph-navy" : "bg-transparent")} aria-hidden />
+                        <label className="flex items-center px-2">
+                          {/* Out of the Tab order: Space on the row checks it, so the list is one Tab stop. */}
+                          <input
+                            type="checkbox"
+                            tabIndex={-1}
+                            aria-label={`Check item ${pos}, ${it.label}`}
+                            checked={isChecked}
+                            onChange={() => toggle(it.ref)}
+                            className="accent-ph-navy"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          data-ref={it.ref}
+                          tabIndex={it.ref === tabStop ? 0 : -1}
+                          aria-current={isOpen ? "true" : undefined}
+                          aria-label={`Item ${pos}: ${it.kind === "link" ? "link" : "row"} ${it.label}. ${s ? `Assistant suggests ${answerText(s.choice)}` : "No suggestion"}. ${d ? DECISION_STATUS_LABEL[d.status] : "No decision"}.${isChecked ? " Checked." : ""}`}
+                          onClick={() => openItem(it.ref)}
+                          onKeyDown={(e) => onRowKey(e, it.ref)}
+                          onKeyUp={(e) => {
+                            if (e.key === " ") e.preventDefault();
+                          }}
+                          className="min-w-0 flex-1 px-2 py-2 text-left hover:bg-neutral-50 focus-visible:ring-inset focus-visible:ring-offset-0"
+                        >
+                          <span className="flex items-baseline gap-2">
+                            <span className="w-6 shrink-0 text-xs tabular-nums text-neutral-400">{pos}</span>
+                            <span className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-900">{it.label || "No name"}</span>
+                            <span className="shrink-0 text-xs text-neutral-500">{it.kind === "link" ? "Link" : "Row"}</span>
+                          </span>
+                          <span className="mt-1 flex flex-wrap items-center gap-1 pl-8">
+                            {!suggestions.isSuccess ? null : s ? (
+                              <Badge variant="info" className="max-w-full truncate">Assistant: {shortChoice(s.choice)}</Badge>
+                            ) : (
+                              <Badge variant="neutral" className="text-neutral-500">No suggestion</Badge>
+                            )}
+                            {!decisionsReady ? null : d ? (
+                              <Badge variant={d.status === "settled" ? "success" : d.status === "send_to_expert" ? "warning" : "neutral"}>
+                                {d.status === "settled" ? `You: ${shortChoice(d.answer)}` : DECISION_STATUS_LABEL[d.status]}
+                              </Badge>
+                            ) : (
+                              <Badge variant="neutral" className="border-dashed bg-white text-neutral-500">No decision</Badge>
+                            )}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {shown.length > TABLE_PAGE && (
+                  <Pager offset={pageStart} pageSize={TABLE_PAGE} total={shown.length} onOffset={(n) => patch({ queueOffset: n })} noun="review items" />
+                )}
+              </>
             )}
-            <p className="text-xs text-neutral-500">Up and down arrows move through the list. Items are in the run's impact order.</p>
+            <p className="text-xs text-neutral-500">
+              The list is one Tab stop: up and down arrows move through it, Space checks an item, Enter opens it to decide. Items are in the
+              run's impact order.
+            </p>
           </div>
         </Panel>
 
@@ -311,7 +524,7 @@ export function DecideStep({
                 description="Pick an item on the left to see BioMapper's evidence, the assistant's suggestion with its reason, and to record your decision."
                 action={
                   shown[0] ? (
-                    <Button onClick={() => openItem(shown[0].ref, true)}>Open the first item</Button>
+                    <Button onClick={() => openItem(shown[0].ref, "detail")}>Open the first item</Button>
                   ) : undefined
                 }
               />
@@ -333,12 +546,18 @@ export function DecideStep({
               suggestionsReady={suggestions.isSuccess}
               decision={decisions.byRef.get(open.ref)}
               decisions={decisions}
-              assistantActive={assistant.active}
-              hasKey={hasKey}
-              onAsk={() => askAbout(open.ref)}
-              prev={neighbour(shown, open.ref, -1)}
-              next={neighbour(shown, open.ref, 1)}
-              onOpen={(ref) => openItem(ref, false)}
+              noteDraft={ws.notes[open.ref]}
+              setNoteDraft={(text) =>
+                patch((s) => {
+                  const notes = { ...s.notes };
+                  if (text === undefined) delete notes[open.ref];
+                  else notes[open.ref] = text;
+                  return { notes };
+                })
+              }
+              prev={neighbour(shown, open.ref, -1, items)}
+              next={neighbour(shown, open.ref, 1, items)}
+              onOpen={(ref) => openItem(ref, "detail")}
             />
           )}
         </div>

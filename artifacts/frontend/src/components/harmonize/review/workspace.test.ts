@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { AssistantStreamEvent, HarmonizeReviewItemSummary, ReviewDecision, ReviewSuggestion } from "@workspace/api-client-react";
 import {
   DEFAULT_FILTER,
+  bulkOutcome,
+  bulkPlan,
+  partialOutcome,
+  reasonsIn,
+  suggestionMatches,
   INITIAL_WORKSPACE,
   createWorkspaceStore,
   feedEntry,
@@ -75,6 +80,46 @@ describe("filterQueue", () => {
     expect(filterQueue(ITEMS, { ...DEFAULT_FILTER, text: "rm:9" }, SUGG, DEC).map((i) => i.ref)).toEqual(["r2"]);
     expect(filterQueue(ITEMS, { ...DEFAULT_FILTER, kind: "row", suggestion: "with" }, SUGG, DEC).map((i) => i.ref)).toEqual(["r1"]);
     expect(isFiltered({ ...DEFAULT_FILTER, text: "  " })).toBe(false);
+  });
+  it("filters by the suggestion's value", () => {
+    const s = new Map([
+      ["r1", sugg("r1", "CHEBI:1")],
+      ["r2", sugg("r2", "none")],
+      ["l1", sugg("l1", "same")],
+    ]);
+    const refs = (suggestion: Parameters<typeof suggestionMatches>[0]) => filterQueue(ITEMS, { ...DEFAULT_FILTER, suggestion }, s, DEC).map((i) => i.ref);
+    expect(refs("candidate")).toEqual(["r1"]);
+    expect(refs("none")).toEqual(["r2"]);
+    expect(refs("same")).toEqual(["l1"]);
+    expect(refs("different")).toEqual([]);
+    expect(refs("cannot_tell")).toEqual([]);
+    expect(refs("without")).toEqual(["r3"]);
+    expect(suggestionMatches("candidate", null)).toBe(false);
+    expect(suggestionMatches("candidate", "cannot_tell")).toBe(false);
+  });
+  it("filters by why an item is under review", () => {
+    const its = [item("a", "row", "a", { reasons: ["contradicted"] }), item("b", "row", "b", { reasons: ["uncorroborated", "contradicted"] }), item("c", "link", "c", { reasons: ["ambiguous"] })];
+    expect(reasonsIn(its)).toEqual(["contradicted", "uncorroborated", "ambiguous"]);
+    expect(filterQueue(its, { ...DEFAULT_FILTER, reason: "contradicted" }, new Map(), new Map()).map((i) => i.ref)).toEqual(["a", "b"]);
+    expect(isFiltered({ ...DEFAULT_FILTER, reason: "ambiguous" })).toBe(true);
+  });
+});
+
+describe("bulk actions", () => {
+  it("act on visible checked items, and by default only on those with no decision", () => {
+    const shown = filterQueue(ITEMS, { ...DEFAULT_FILTER, kind: "row" }, SUGG, DEC);
+    // l1 is checked but hidden by the filter; r1 and r3 are decided.
+    const plan = bulkPlan(["l1", "r3", "r1", "r2"], shown, DEC);
+    expect(plan).toEqual({ visible: ["r1", "r2", "r3"], hidden: ["l1"], undecided: ["r2"], decided: ["r1", "r3"] });
+  });
+  it("say what was done, skipped and kept", () => {
+    expect(bulkOutcome("Left", 2, 0, 0)).toBe("Left: 2 items done.");
+    expect(bulkOutcome("Settled", 1, 1, 3)).toBe("Settled: 1 item done. 1 item had no suggestion and was skipped. 3 items already decided were kept.");
+  });
+  it("say what a part-way failure saved and what remains", () => {
+    expect(partialOutcome("Left", "saved", 0, 700, "Server error")).toBe("Left did not complete: Server error");
+    expect(partialOutcome("Left", "saved", 500, 200, "Server error")).toBe("Left stopped part way: 500 items were saved, 200 items remain. Server error");
+    expect(partialOutcome("Clear decisions", "cleared", 1, 1, "x")).toBe("Clear decisions stopped part way: 1 item was cleared, 1 item remains. x");
   });
 });
 
@@ -201,7 +246,14 @@ describe("neighbour", () => {
     expect(neighbour(list, "c", 1)).toBeNull();
     expect(neighbour(list, "a", -1)).toBeNull();
     expect(neighbour(list, null, 1)?.ref).toBe("a");
-    expect(neighbour(list, "zz", 1)?.ref).toBe("a");
+    expect(neighbour(list, "zz", 1)).toBeNull();
+  });
+  it("finds the nearest listed item when the open one is filtered out", () => {
+    const all = [{ ref: "a" }, { ref: "b" }, { ref: "x" }, { ref: "c" }];
+    expect(neighbour(list, "x", 1, all)?.ref).toBe("c");
+    expect(neighbour(list, "x", -1, all)?.ref).toBe("b");
+    expect(neighbour([{ ref: "a" }], "x", 1, all)).toBeNull();
+    expect(neighbour([{ ref: "c" }], "x", -1, all)).toBeNull();
   });
 });
 

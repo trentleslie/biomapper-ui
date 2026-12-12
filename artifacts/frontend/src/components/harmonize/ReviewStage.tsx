@@ -76,7 +76,7 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
           </TabsContent>
         ) : view === "assistant" ? (
           <TabsContent value="assistant" className="mt-4">
-            <AssistantReview run={run} assistant={assistant} />
+            <AssistantReview run={run} assistant={assistant} flaggedTotal={flaggedTotal} />
           </TabsContent>
         ) : reportQuery.isLoading ? (
           <div className="mt-4">
