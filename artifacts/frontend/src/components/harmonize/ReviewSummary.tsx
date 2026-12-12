@@ -823,7 +823,7 @@ export function ReviewQueueView({ report, run }: { report: Json; run: HarmonizeR
       <Panel
         id="review-items"
         title="Review items"
-        description="The evidence biomapper captured for rows and links a person should look at. This is a separate list from the flag items. Open one to see the engine's choice and why it is here."
+        description="The evidence biomapper captured for rows and links a person should look at. This is a separate list from the flag items. Open one to see the engine's choice and why it is here; decide them, with the assistant's help if you want it, on the Assistant review tab."
       >
         {q.isLoading ? (
           <LoadingBlock label="Loading review items" />

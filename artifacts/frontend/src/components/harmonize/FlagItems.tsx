@@ -363,7 +363,7 @@ export function FlagItemsView({ jobId, kind }: { jobId: string; kind: string }) 
           <p className="text-xs text-neutral-500" data-testid="item-totals-help">
             An item is a {kind === "harmonize_many" ? "group" : "link"} of either arm, a review entry or an unresolved row,
             so a pair found by both arms counts once per arm. Review items, on the Review queue tab, are a separate list:
-            the evidence biomapper captured for review.
+            the evidence biomapper captured for review, decided on the Assistant review tab. Deciding them changes no flag.
           </p>
 
           {lastChange && (

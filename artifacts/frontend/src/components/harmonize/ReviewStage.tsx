@@ -1,8 +1,9 @@
 import { Link, useLocation, useSearch } from "wouter";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Loader2 } from "lucide-react";
 import { getGetHarmonizeReportQueryKey, useGetHarmonizeReport, type HarmonizeRunStatus } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useAssistantRun } from "@/hooks/use-assistant-run";
 import { errorMessage, plural, type Json } from "@/lib/harmonize";
 import { ErrorPanel, LoadingBlock } from "./common";
 import { FlagItemsView } from "./FlagItems";
@@ -12,10 +13,10 @@ import { stageHref } from "./StageRail";
 
 const VIEWS = [
   { id: "summary", label: "Summary" },
+  { id: "assistant", label: "Assistant review" },
   { id: "results", label: "Results by arm" },
   { id: "flags", label: "Flag items" },
   { id: "queue", label: "Review queue" },
-  { id: "assistant", label: "Assistant review" },
 ] as const;
 type View = (typeof VIEWS)[number]["id"];
 
@@ -36,6 +37,9 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
     query: { queryKey: getGetHarmonizeReportQueryKey(run.jobId), staleTime: Infinity, retry: 1 },
   });
   const report = reportQuery.data as unknown as Json | undefined;
+  // The assistant run lives here, not in its tab, so switching Review tabs does not cancel it. Leaving the stage
+  // or the page still closes the stream, which cancels the run (design 8.1).
+  const assistant = useAssistantRun(run.jobId);
 
   return (
     <div className="space-y-6">
@@ -54,7 +58,7 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
           </TabsContent>
         ) : view === "assistant" ? (
           <TabsContent value="assistant" className="mt-4">
-            <AssistantReview run={run} />
+            <AssistantReview run={run} assistant={assistant} />
           </TabsContent>
         ) : reportQuery.isLoading ? (
           <div className="mt-4">
@@ -78,6 +82,17 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
           </>
         )}
       </Tabs>
+
+      {assistant.active && view !== "assistant" && (
+        <p className="flex items-center gap-2 rounded border border-info-border bg-info-bg px-4 py-2 text-sm text-info" data-testid="assistant-elsewhere">
+          <Loader2 aria-hidden size={14} className="animate-spin motion-reduce:animate-none" />
+          The assistant is working
+          {assistant.progress ? `: ${assistant.progress.handled} of ${plural(assistant.progress.listed, "listed item")} handled` : ""}.
+          <Button variant="link" className="h-auto p-0 text-sm" onClick={() => setView("assistant")}>
+            Open the assistant review
+          </Button>
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-neutral-200 bg-neutral-50 px-5 py-4">
         <p className="text-sm text-neutral-700">
