@@ -9,7 +9,7 @@
 // node: never HTML, Markdown or a link (M7). Review items are kept apart from the Flag items view: deciding here
 // changes no flag (M13).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, KeyRound } from "lucide-react";
 import type { AssistantProvider, AssistantScope, HarmonizeRunStatus } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,7 @@ import { DecideStep } from "./DecideStep";
 import { ProgressHeader } from "./ProgressHeader";
 import { RunStep } from "./RunStep";
 import { useWorkspace } from "./use-workspace";
-import { STEPS, initialStep, reviewTally, suggestedCount, type Step } from "./workspace";
+import { STEPS, bulkPlan, filterQueue, initialStep, reviewTally, suggestedCount, type Step } from "./workspace";
 
 export interface ChosenProvider {
   list: AssistantProvider[];
@@ -106,6 +106,12 @@ function Workspace({ jobId, assistant, flaggedTotal }: { jobId: string; assistan
     patch({ step: initialStep({ hasKey, suggested: suggestedCount(list, suggestions.byRef), decided: tally.total - tally.undecided }) });
   }, [ws.step, list, settledLoading, hasKey, decisions.byRef, suggestions.byRef, patch]);
 
+  // "Checked items" means the checked items the queue's filters show, in step 2 as in the bulk bar.
+  const checkedShown = useMemo(
+    () => bulkPlan(ws.checked, filterQueue(list ?? [], ws.filter, suggestions.byRef, decisions.byRef), decisions.byRef).visible,
+    [ws.checked, ws.filter, list, suggestions.byRef, decisions.byRef],
+  );
+
   // When a run ends, its Stop buttons go: if focus went with them, put it on the run's status (or the step heading).
   const wasActive = useRef(assistant.active);
   useEffect(() => {
@@ -145,7 +151,8 @@ function Workspace({ jobId, assistant, flaggedTotal }: { jobId: string; assistan
     patch({ step: "run" });
     assistant.start({ provider: provider.id, model: chosen.model, message: opts.message ?? null, conversationId: opts.conversationId ?? null, scope });
   };
-  const lastBadKey = assistant.errors.some((e) => e.kind === "bad_key");
+  // A rejected key belongs to the provider the last run used: another provider's key is not suspect.
+  const lastBadKey = assistant.errors.some((e) => e.kind === "bad_key") && (!assistant.started || assistant.started.provider === provider?.id);
 
   const stepStatus: Record<Step, string> = {
     connect: !provider
@@ -253,6 +260,7 @@ function Workspace({ jobId, assistant, flaggedTotal }: { jobId: string; assistan
           maxItems={maxItems}
           maxChars={maxChars}
           ws={ws}
+          checkedRefs={checkedShown}
           patch={patch}
           start={start}
           goTo={goTo}

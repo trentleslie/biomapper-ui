@@ -304,7 +304,7 @@ export function DecideStep({
             <div className="flex items-center justify-between gap-2 text-xs text-neutral-700">
               <label className="flex items-center gap-2">
                 <input ref={allCheck} type="checkbox" className="accent-ph-navy" checked={shown.length > 0 && shownChecked === shown.length} onChange={toggleShown} disabled={!shown.length} />
-                Check all shown
+                {shown.length > TABLE_PAGE ? `Check all ${shown.length.toLocaleString()} matching (all pages)` : "Check all shown"}
               </label>
               <span data-testid="queue-count">
                 {shown.length} of {items.length} shown
@@ -401,8 +401,8 @@ export function DecideStep({
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={assistant.active || ws.checked.length > maxItems}
-                    title={ws.checked.length > maxItems ? `One run lists at most ${maxItems} items` : undefined}
+                    disabled={assistant.active || !plan.visible.length || plan.visible.length > maxItems}
+                    title={plan.visible.length > maxItems ? `One run lists at most ${maxItems} items` : undefined}
                     onClick={() => {
                       patch({ scope: "checked" });
                       goTo(hasKey ? "run" : "connect");

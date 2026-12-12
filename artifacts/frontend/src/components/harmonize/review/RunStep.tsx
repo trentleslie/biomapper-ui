@@ -28,7 +28,7 @@ const SCOPES: { id: ScopeChoice; title: string; help: string }[] = [
   { id: "all", title: "All review items", help: "Asks again about items that already have a suggestion." },
   { id: "row", title: "Rows only", help: "Weak matches: an entity with candidates to choose from." },
   { id: "link", title: "Links only", help: "Two linked rows that may not be the same thing." },
-  { id: "checked", title: "The items I checked", help: "Check items in step 3, then come back here." },
+  { id: "checked", title: "The items I checked", help: "Check items in step 3, then come back here. Checked items its filters hide are not included." },
 ];
 
 const TONE_DOT: Record<FeedEntry["tone"], string> = {
@@ -48,6 +48,7 @@ export function RunStep({
   maxItems,
   maxChars,
   ws,
+  checkedRefs,
   patch,
   start,
   goTo,
@@ -60,6 +61,8 @@ export function RunStep({
   maxItems: number;
   maxChars: number;
   ws: WorkspaceState;
+  /** The checked items the Decide step's filters show: the "checked items" scope. */
+  checkedRefs: string[];
   patch: (p: Partial<WorkspaceState>) => void;
   start: (scope: AssistantScope, opts?: { message?: string | null; conversationId?: string | null }) => void;
   goTo: (s: Step) => void;
@@ -68,10 +71,10 @@ export function RunStep({
   const modelLabel = provider?.models.find((m) => m.id === model)?.label ?? model ?? "";
   // Scope counts over every item, once per change of the items, suggestions or checked items (large runs, S8).
   const counts = useMemo(
-    () => new Map(SCOPES.map((s) => [s.id, scopePreview(s.id, items, suggestions, ws.checked, maxItems)])),
-    [items, suggestions, ws.checked, maxItems],
+    () => new Map(SCOPES.map((s) => [s.id, scopePreview(s.id, items, suggestions, checkedRefs, maxItems)])),
+    [items, suggestions, checkedRefs, maxItems],
   );
-  const preview = counts.get(ws.scope) ?? scopePreview(ws.scope, items, suggestions, ws.checked, maxItems);
+  const preview = counts.get(ws.scope) ?? scopePreview(ws.scope, items, suggestions, checkedRefs, maxItems);
   const canContinue = !!assistant.conversationId && !assistant.active;
   const blocker = startBlocker({
     active: assistant.active,
@@ -79,7 +82,7 @@ export function RunStep({
     needsKey: !!provider?.needsKey,
     hasKey,
     scope: ws.scope,
-    checkedCount: ws.checked.length,
+    checkedCount: checkedRefs.length,
     maxItems,
     matching: preview.matching,
     messageChars: ws.message.length,
@@ -88,7 +91,7 @@ export function RunStep({
 
   const run = () => {
     if (blocker) return;
-    start(scopeRequest(ws.scope, ws.checked), {
+    start(scopeRequest(ws.scope, checkedRefs), {
       message: ws.message.trim() || null,
       conversationId: canContinue && ws.continueConversation ? assistant.conversationId : null,
     });

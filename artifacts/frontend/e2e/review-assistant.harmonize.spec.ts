@@ -430,7 +430,7 @@ test.describe("review assistant @app", () => {
     await page.getByRole("navigation", { name: "Assistant review steps" }).getByRole("button", { name: /Decide each item/ }).click();
     await expect(page.getByTestId("queue-item")).toHaveCount(100);
     await expect(page.getByTestId("queue-count")).toContainText("520 of 520 shown");
-    await page.getByRole("checkbox", { name: "Check all shown" }).check();
+    await page.getByRole("checkbox", { name: "Check all 520 matching (all pages)" }).check();
     await page.getByTestId("bulk-bar").getByRole("button", { name: "Leave checked items" }).click();
     const message = page.getByTestId("bulk-message");
     await expect(message).toContainText("Left stopped part way: 500 items were saved, 20 items remain.");
