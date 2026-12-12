@@ -19,6 +19,10 @@ import {
   DEFAULT_FILTER,
   bulkOutcome,
   bulkPlan,
+  bulkTargets,
+  changedText,
+  stampsOf,
+  unchangedSince,
   filterQueue,
   isFiltered,
   neighbour,
@@ -79,7 +83,8 @@ export function DecideStep({
   goTo: (s: Step) => void;
 }) {
   const [bulkMessage, setBulkMessage] = useState<BulkMessage | null>(null);
-  const [includeDecided, setIncludeDecided] = useState(false);
+  // Decided items whose replacement the researcher approved, with the decision state approved (bulkTargets).
+  const [approved, setApproved] = useState<Record<string, string>>({});
   const [confirm, setConfirm] = useState<"include" | "clear" | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const allCheck = useRef<HTMLInputElement>(null);
@@ -161,23 +166,40 @@ export function DecideStep({
     if (next) openItem(next.ref, "row");
   };
 
+  // The decisions as they are now, for a retry started from an older render.
+  const decisionsNow = useRef(decisions.byRef);
+  decisionsNow.current = decisions.byRef;
   const finishBulk = () => {
-    setIncludeDecided(false);
+    setApproved({});
     setConfirm(null);
   };
-  /** One status on many items, in batches; a failure part way says what was saved and offers the rest again (#64). */
-  const decideMany = async (label: string, status: ReviewDecisionStatus, useSuggestion: boolean, refs: string[], kept: number) => {
+  /**
+   * One status on many items, in batches; a failure part way says what was saved and offers the rest again (#64). A
+   * retry sends only the items whose decision is as it was when the action started: one decided or cleared by hand
+   * meanwhile is left as it is.
+   */
+  const decideMany = async (label: string, status: ReviewDecisionStatus, useSuggestion: boolean, refs: string[], kept: number, changed = 0) => {
     setBulkMessage(null);
+    const before = stampsOf(refs, decisionsNow.current);
+    if (refs.length === 0) {
+      setBulkMessage({ tone: "success", text: `${label}: nothing left to do. ${changedText(changed)}` });
+      finishBulk();
+      return;
+    }
     try {
       const res = await decisions.bulkDecide({ refs, status, ...(useSuggestion ? { useSuggestion: true } : {}) });
-      setBulkMessage({ tone: "success", text: bulkOutcome(label, refs.length - res.skipped.length, res.skipped.length, kept) });
+      setBulkMessage({ tone: "success", text: bulkOutcome(label, refs.length - res.skipped.length, res.skipped.length, kept, changed) });
     } catch (err) {
       if (err instanceof BatchWriteError && err.done.length > 0) {
         const remaining = err.remaining;
+        const retry = () => {
+          const { send, changed: moved } = unchangedSince(remaining, before, decisionsNow.current);
+          void decideMany(label, status, useSuggestion, send, 0, moved.length);
+        };
         setBulkMessage({
           tone: "danger",
           text: partialOutcome(label, "saved", err.done.length - err.skipped.length, remaining.length, err.message),
-          retry: { label: `Retry the ${plural(remaining.length, "remaining item")}`, run: () => void decideMany(label, status, useSuggestion, remaining, 0) },
+          retry: { label: `Retry the ${plural(remaining.length, "remaining item")}`, run: retry },
         });
       } else {
         setBulkMessage({ tone: "danger", text: `${label} did not complete: ${errorMessage(err)}` });
@@ -186,19 +208,30 @@ export function DecideStep({
       finishBulk();
     }
   };
-  const clearMany = async (refs: string[]) => {
+  const clearMany = async (refs: string[], changed = 0) => {
     const label = "Clear decisions";
     setBulkMessage(null);
+    const before = stampsOf(refs, decisionsNow.current);
+    const moved = changed ? ` ${changedText(changed)}` : "";
+    if (refs.length === 0) {
+      setBulkMessage({ tone: "success", text: `${label}: nothing left to do.${moved}` });
+      finishBulk();
+      return;
+    }
     try {
       await decisions.clearDecisions(refs);
-      setBulkMessage({ tone: "success", text: `Decisions cleared on ${plural(refs.length, "item")}. They have no decision now.` });
+      setBulkMessage({ tone: "success", text: `Decisions cleared on ${plural(refs.length, "item")}. They have no decision now.${moved}` });
     } catch (err) {
       if (err instanceof BatchWriteError && err.done.length > 0) {
         const remaining = err.remaining;
+        const retry = () => {
+          const { send, changed: since } = unchangedSince(remaining, before, decisionsNow.current);
+          void clearMany(send, since.length);
+        };
         setBulkMessage({
           tone: "danger",
           text: partialOutcome(label, "cleared", err.done.length, remaining.length, err.message),
-          retry: { label: `Retry the ${plural(remaining.length, "remaining item")}`, run: () => void clearMany(remaining) },
+          retry: { label: `Retry the ${plural(remaining.length, "remaining item")}`, run: retry },
         });
       } else {
         setBulkMessage({ tone: "danger", text: `${label} did not complete: ${errorMessage(err)}` });
@@ -209,8 +242,8 @@ export function DecideStep({
   };
 
   // Bulk acts on checked items the filters show, and by default only on those with no decision yet (B1, S4).
-  const targets = includeDecided ? plan.visible : plan.undecided;
-  const kept = includeDecided ? 0 : plan.decided.length;
+  const { targets, replacing, kept: keptRefs } = bulkTargets(plan, approved, decisions.byRef);
+  const kept = keptRefs.length;
   const unopened = targets.filter((r) => !opened.has(r)).length;
   const bulkOff = !targets.length || !decisionsReady || decisions.writing;
   const decideBulk = (label: string, status: ReviewDecisionStatus, useSuggestion = false) =>
@@ -338,37 +371,47 @@ export function DecideStep({
                 )}
 
                 {plan.decided.length > 0 && (
-                  <div className="text-xs text-neutral-700" data-testid="bulk-decided">
-                    {confirm === "include" ? (
-                      <div className="space-y-2 rounded border border-warning-border bg-warning-bg p-2">
-                        <p className="text-neutral-900">
-                          {plural(plan.decided.length, "item")} already decided: {plan.decided.length === 1 ? "its" : "their"} decision will be replaced by the next
-                          bulk action. Notes are kept.
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          <Button size="sm" variant="secondary" onClick={() => { setIncludeDecided(true); setConfirm(null); }}>
-                            Include the {plural(plan.decided.length, "decided item")}
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => setConfirm(null)}>
-                            Cancel
-                          </Button>
-                        </div>
-                      </div>
-                    ) : includeDecided ? (
+                  <div className="space-y-1 text-xs text-neutral-700" data-testid="bulk-decided">
+                    {replacing.length > 0 && (
                       <p>
-                        The next bulk action replaces the decision on the {plural(plan.decided.length, "item")} already decided.{" "}
-                        <Button variant="link" className="h-auto p-0 text-xs" onClick={() => setIncludeDecided(false)}>
+                        The next bulk action replaces the decision on the {plural(replacing.length, "item")} already decided.{" "}
+                        <Button variant="link" className="h-auto p-0 text-xs" onClick={() => setApproved({})}>
                           Keep their decisions
                         </Button>
                       </p>
-                    ) : (
-                      <p>
-                        {plan.decided.length} of the checked items shown already {plan.decided.length === 1 ? "has a decision; it is" : "have a decision; they are"} kept.{" "}
-                        <Button variant="link" className="h-auto p-0 text-xs" onClick={() => setConfirm("include")}>
-                          Replace {plan.decided.length === 1 ? "it" : "them"} too
-                        </Button>
-                      </p>
                     )}
+                    {kept > 0 &&
+                      (confirm === "include" ? (
+                        <div className="space-y-2 rounded border border-warning-border bg-warning-bg p-2">
+                          <p className="text-neutral-900">
+                            {plural(kept, "item")} already decided: {kept === 1 ? "its" : "their"} decision will be replaced by the next bulk action.
+                            Notes are kept.
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                // Approve exactly these items in their present state.
+                                setApproved((a) => ({ ...a, ...stampsOf(keptRefs, decisions.byRef) }));
+                                setConfirm(null);
+                              }}
+                            >
+                              Include the {plural(kept, "decided item")}
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => setConfirm(null)}>
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p>
+                          {kept} of the checked items shown already {kept === 1 ? "has a decision; it is" : "have a decision; they are"} kept.{" "}
+                          <Button variant="link" className="h-auto p-0 text-xs" onClick={() => setConfirm("include")}>
+                            Replace {kept === 1 ? "it" : "them"} too
+                          </Button>
+                        </p>
+                      ))}
                   </div>
                 )}
 
@@ -547,8 +590,11 @@ export function DecideStep({
               decision={decisions.byRef.get(open.ref)}
               decisions={decisions}
               noteDraft={ws.notes[open.ref]}
-              setNoteDraft={(text) =>
+              setNoteDraft={(text, ifStill) =>
                 patch((s) => {
+                  // With ifStill, drop the draft only if it is still the text that was saved: text typed after the
+                  // save started is kept.
+                  if (ifStill && s.notes[open.ref] !== ifStill.draft) return {};
                   const notes = { ...s.notes };
                   if (text === undefined) delete notes[open.ref];
                   else notes[open.ref] = text;

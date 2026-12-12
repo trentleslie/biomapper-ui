@@ -25,6 +25,8 @@ import { Glossary, LoadingBlock, Mono, Untrusted } from "../common";
 import { choiceText, formatScore, reasonText, suggestionFacts } from "./workspace";
 
 type Decisions = ReturnType<typeof useReviewDecisions>;
+/** Set or drop this item's note draft; with ifStill, only while the draft is still ifStill.draft. */
+type NoteDraftSetter = (text: string | undefined, ifStill?: { draft: string | undefined }) => void;
 interface DetailQuery {
   data?: HarmonizeReviewItemDetail;
   isLoading: boolean;
@@ -68,7 +70,7 @@ export function ItemDetail({
   decisions: Decisions;
   /** An unsaved note typed for this item, kept in the workspace while the tab lives; undefined when there is none. */
   noteDraft: string | undefined;
-  setNoteDraft: (text: string | undefined) => void;
+  setNoteDraft: NoteDraftSetter;
   prev: HarmonizeReviewItemSummary | null;
   next: HarmonizeReviewItemSummary | null;
   onOpen: (ref: string) => void;
@@ -400,7 +402,7 @@ function DecisionPanel({
   decision: ReviewDecision | undefined;
   decisions: Decisions;
   noteDraft: string | undefined;
-  setNoteDraft: (text: string | undefined) => void;
+  setNoteDraft: NoteDraftSetter;
   next: HarmonizeReviewItemSummary | null;
   onOpen: (ref: string) => void;
 }) {
@@ -410,7 +412,11 @@ function DecisionPanel({
   // The note shown is the unsaved draft when there is one (kept per item in the workspace), else the saved note.
   const note = noteDraft ?? savedNote;
   const setNote = (text: string) => setNoteDraft(text === savedNote ? undefined : text);
-  const [answer, setAnswer] = useState<string>(isRow && decision?.status === "settled" ? decision.answer ?? "" : "");
+  // The answer field follows the saved decision until the researcher picks one; a pick is kept until it is saved.
+  const savedAnswer = isRow && decision?.status === "settled" ? decision.answer ?? "" : "";
+  const [picked, setPicked] = useState<string | null>(null);
+  const answer = picked ?? savedAnswer;
+  const setAnswer = (v: string) => setPicked(v);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const savedRef = useRef<HTMLParagraphElement>(null);
@@ -430,23 +436,28 @@ function DecisionPanel({
       setError(errorMessage(err));
     }
   };
-  const save = (status: ReviewDecision["status"], ans?: string | null, what?: string) =>
-    run(async () => {
+  const save = (status: ReviewDecision["status"], ans?: string | null, what?: string) => {
+    const sentDraft = noteDraft;
+    return run(async () => {
       await decisions.setDecision(item.ref, { status, answer: status === "settled" ? ans ?? null : null, note: note.trim() || null });
-      setNoteDraft(undefined);
+      setNoteDraft(undefined, { draft: sentDraft });
+      if (status === "settled" && ans === picked) setPicked(null);
       return what ?? "Saved.";
     });
+  };
   // The server takes the suggestion current when it saves, not the one this page last loaded.
-  const settleWithSuggestion = () =>
-    run(async () => {
+  const settleWithSuggestion = () => {
+    const sentDraft = noteDraft;
+    return run(async () => {
       const res = await decisions.bulkDecide({ refs: [item.ref], status: "settled", useSuggestion: true, note: note.trim() });
       if (res.skipped.includes(item.ref)) {
         setError("This item has no suggestion now, so nothing was saved.");
         return null;
       }
-      setNoteDraft(undefined);
+      setNoteDraft(undefined, { draft: sentDraft });
       return "Settled with the assistant's suggestion.";
     });
+  };
   const clear = () =>
     run(async () => {
       await decisions.clearDecisions([item.ref]);

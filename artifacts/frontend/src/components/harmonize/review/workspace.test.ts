@@ -4,7 +4,11 @@ import {
   DEFAULT_FILTER,
   bulkOutcome,
   bulkPlan,
+  bulkTargets,
+  decisionStamp,
   partialOutcome,
+  stampsOf,
+  unchangedSince,
   reasonsIn,
   suggestionMatches,
   INITIAL_WORKSPACE,
@@ -112,9 +116,35 @@ describe("bulk actions", () => {
     const plan = bulkPlan(["l1", "r3", "r1", "r2"], shown, DEC);
     expect(plan).toEqual({ visible: ["r1", "r2", "r3"], hidden: ["l1"], undecided: ["r2"], decided: ["r1", "r3"] });
   });
+  it("replace decided items only as approved: those refs, in the state approved", () => {
+    const decs = new Map(DEC);
+    const plan = bulkPlan(["r1", "r2", "r3"], ITEMS, decs);
+    // Nothing approved: only the undecided one.
+    expect(bulkTargets(plan, {}, decs)).toEqual({ targets: ["r2"], replacing: [], kept: ["r1", "r3"] });
+    // r1 approved as it is now: it joins; r3 (never approved) is kept.
+    const approved = stampsOf(["r1"], decs);
+    expect(bulkTargets(plan, approved, decs)).toEqual({ targets: ["r1", "r2"], replacing: ["r1"], kept: ["r3"] });
+    // r1 decided again by hand after the approval: the approval lapses.
+    const later = new Map(decs);
+    later.set("r1", { ...dec("r1", "left"), decidedAt: "2026-12-12T00:00:00Z" });
+    expect(bulkTargets(bulkPlan(["r1", "r2", "r3"], ITEMS, later), approved, later).targets).toEqual(["r2"]);
+    // A newly checked decided item is not covered by an older approval.
+    const plan2 = bulkPlan(["r1", "r2", "r3", "l1"], ITEMS, new Map([...decs, ["l1", dec("l1", "left")]]));
+    expect(bulkTargets(plan2, approved, new Map([...decs, ["l1", dec("l1", "left")]])).kept).toEqual(["l1", "r3"]);
+  });
+  it("retry only what is as it was when the action started", () => {
+    const start = new Map(DEC);
+    const before = stampsOf(["r1", "r2", "l1", "r3"], start);
+    const now = new Map(start);
+    now.set("r2", dec("r2", "send_to_expert")); // decided by hand meanwhile
+    now.delete("r3"); // cleared by hand meanwhile
+    expect(unchangedSince(["r1", "r2", "l1", "r3"], before, now)).toEqual({ send: ["r1", "l1"], changed: ["r2", "r3"] });
+    expect(decisionStamp(undefined)).toBe("none");
+  });
   it("say what was done, skipped and kept", () => {
     expect(bulkOutcome("Left", 2, 0, 0)).toBe("Left: 2 items done.");
     expect(bulkOutcome("Settled", 1, 1, 3)).toBe("Settled: 1 item done. 1 item had no suggestion and was skipped. 3 items already decided were kept.");
+    expect(bulkOutcome("Left", 18, 0, 0, 2)).toBe("Left: 18 items done. 2 items changed since the first try and were left as they are.");
   });
   it("say what a part-way failure saved and what remains", () => {
     expect(partialOutcome("Left", "saved", 0, 700, "Server error")).toBe("Left did not complete: Server error");

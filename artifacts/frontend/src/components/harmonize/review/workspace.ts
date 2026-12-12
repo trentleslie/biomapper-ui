@@ -474,12 +474,62 @@ export function bulkPlan(checked: readonly string[], shown: readonly Item[], dec
   };
 }
 
-/** The sentence after a bulk decide: done, skipped for want of a suggestion (D-10), and already-decided kept. */
-export function bulkOutcome(label: string, done: number, skipped: number, kept: number): string {
+/** A decision's state in one string ("none" for no decision), to tell whether it changed since a moment. */
+export function decisionStamp(d: ReviewDecision | undefined): string {
+  return d ? `${d.status}|${d.answer ?? ""}|${d.note}|${d.decidedAt}` : "none";
+}
+
+/** Each ref's decision stamp now. */
+export function stampsOf(refs: readonly string[], decisions: Map<string, ReviewDecision>): Record<string, string> {
+  return Object.fromEntries(refs.map((r) => [r, decisionStamp(decisions.get(r))]));
+}
+
+/**
+ * What a bulk action acts on: the visible undecided items, plus the decided ones whose replacement the researcher
+ * approved, while their decision is still the one approved. Approval is bound to those refs and that state: a newly
+ * checked decided item, or one decided again since, is kept until approved too.
+ */
+export function bulkTargets(
+  plan: BulkPlan,
+  approved: Record<string, string>,
+  decisions: Map<string, ReviewDecision>,
+): { targets: string[]; replacing: string[]; kept: string[] } {
+  const ok = (r: string) => approved[r] !== undefined && approved[r] === decisionStamp(decisions.get(r));
+  const decided = new Set(plan.decided);
+  return {
+    targets: plan.visible.filter((r) => !decided.has(r) || ok(r)),
+    replacing: plan.decided.filter(ok),
+    kept: plan.decided.filter((r) => !ok(r)),
+  };
+}
+
+/**
+ * Of the refs a failed batch left, those whose decision is as it was when the action started (to retry) and those
+ * changed since (decided or cleared by hand meanwhile: left as they are).
+ */
+export function unchangedSince(
+  refs: readonly string[],
+  before: Record<string, string>,
+  decisions: Map<string, ReviewDecision>,
+): { send: string[]; changed: string[] } {
+  const send: string[] = [];
+  const changed: string[] = [];
+  for (const r of refs) (before[r] === decisionStamp(decisions.get(r)) ? send : changed).push(r);
+  return { send, changed };
+}
+
+/** The sentence after a bulk decide: done, skipped for want of a suggestion (D-10), already-decided kept, changed since. */
+export function bulkOutcome(label: string, done: number, skipped: number, kept: number, changed = 0): string {
   const parts = [`${label}: ${plural(done, "item")} done.`];
   if (skipped) parts.push(`${plural(skipped, "item")} had no suggestion and ${skipped === 1 ? "was" : "were"} skipped.`);
   if (kept) parts.push(`${plural(kept, "item")} already decided ${kept === 1 ? "was" : "were"} kept.`);
+  if (changed) parts.push(changedText(changed));
   return parts.join(" ");
+}
+
+/** Items a retry left alone because their decision changed after the first try. */
+export function changedText(changed: number): string {
+  return `${plural(changed, "item")} changed since the first try and ${changed === 1 ? "was" : "were"} left as ${changed === 1 ? "it is" : "they are"}.`;
 }
 
 /** The sentence after a batched write that failed part way: what was saved, what remains (issue #64). */

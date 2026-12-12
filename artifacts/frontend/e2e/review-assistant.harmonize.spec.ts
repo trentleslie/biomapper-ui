@@ -412,18 +412,24 @@ test.describe("review assistant @app", () => {
   test("a large run pages the queue, and a bulk write that fails part way offers the rest again", async ({ page }) => {
     const { stubs } = reviewStubs();
     const many = Array.from({ length: 520 }, (_, n) => ({ ...ITEMS[1], ref: `jref-m${n}`, label: `Invented row ${n + 1}` }));
-    const saved = new Set<string>();
+    const saved = new Map<string, string>();
+    const bulkSizes: number[] = [];
     let calls = 0;
     stubs[`/api/harmonize/runs/${JOB}/review-items`] = { jobId: JOB, total: many.length, counts: { row: many.length }, skippedNoNode: 0, offset: 0, limit: 50, nextOffset: null, items: many };
     stubs[`/api/harmonize/runs/${JOB}/decisions`] = async (route: Route) =>
-      route.fulfill({ json: { jobId: JOB, decisions: [...saved].map((ref) => ({ ref, status: "left", answer: null, suggestionId: null, matchesSuggestion: null, note: "", decidedAt: "2026-12-06T07:00:00Z" })) } });
+      route.fulfill({ json: { jobId: JOB, decisions: [...saved].map(([ref, status]) => ({ ref, status, answer: null, suggestionId: null, matchesSuggestion: null, note: "", decidedAt: "2026-12-06T07:00:00Z" })) } });
     stubs[`/api/harmonize/runs/${JOB}/decisions/bulk`] = async (route: Route) => {
       calls += 1;
       const body = route.request().postDataJSON() as { refs: string[] };
+      bulkSizes.push(body.refs.length);
       // The second request fails once: the first batch of 500 is saved, the last 20 are not.
       if (calls === 2) return route.fulfill({ status: 500, json: { detail: "Invented server failure." } });
-      for (const r of body.refs) saved.add(r);
+      for (const r of body.refs) saved.set(r, "left");
       return route.fulfill({ json: { jobId: JOB, decisions: [], skipped: [] } });
+    };
+    stubs[`/api/harmonize/runs/${JOB}/decisions/jref-m519`] = async (route: Route) => {
+      saved.set("jref-m519", "send_to_expert");
+      return route.fulfill({ json: { ref: "jref-m519", status: "send_to_expert", answer: null, suggestionId: null, matchesSuggestion: null, note: "", decidedAt: "2026-12-06T08:00:00Z" } });
     };
     await isolate(page, stubs);
     await goto(page, `/harmonize/runs/${JOB}/review?view=assistant`);
@@ -436,8 +442,15 @@ test.describe("review assistant @app", () => {
     await expect(message).toContainText("Left stopped part way: 500 items were saved, 20 items remain.");
     await expect(message).toContainText("Invented server failure.");
     await expect(page.getByTestId("undecided-count")).toContainText("20 of 520 items with no decision yet");
+    // Meanwhile one of the remaining items is decided by hand: the retry leaves it as it is.
+    await page.getByRole("textbox", { name: "Find by name or identifier" }).fill("Invented row 520");
+    await page.getByTestId("review-queue").getByRole("button", { name: /^Item 520:/ }).click();
+    await page.getByTestId("item-detail").getByRole("button", { name: "Send to an expert" }).click();
+    await expect(page.getByTestId("undecided-count")).toContainText("19 of 520 items with no decision yet");
     await message.getByRole("button", { name: "Retry the 20 remaining items" }).click();
-    await expect(message).toContainText("Left: 20 items done.");
+    await expect(message).toContainText("Left: 19 items done. 1 item changed since the first try and was left as it is.");
+    expect(bulkSizes.at(-1)).toBe(19);
+    expect(saved.get("jref-m519")).toBe("send_to_expert");
     await expect(page.getByTestId("undecided-count")).toContainText("0 of 520 items with no decision yet");
   });
 });
