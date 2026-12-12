@@ -135,6 +135,31 @@ def test_decisions_validate_and_record(client, reviewed):
     assert client.post(f"{url}/clear", json={}, headers=U1).json()["decisions"] == []
 
 
+def test_bulk_without_a_note_keeps_each_existing_note(client, reviewed):
+    job, items = reviewed
+    url = f"/harmonize/runs/{job}/decisions"
+    a, b, c = (i["ref"] for i in items[:3])
+    client.put(f"{url}/{a}", json={"status": "left", "note": "keep me"}, headers=U1)
+    client.put(f"{url}/{b}", json={"status": "send_to_expert", "note": "and me"}, headers=U1)
+
+    def notes() -> dict[str, str]:
+        return {d["ref"]: d["note"] for d in client.get(url, headers=U1).json()["decisions"]}
+
+    # No note in the request (absent, then null): every item keeps the note it had.
+    r = client.post(f"{url}/bulk", json={"refs": [a, b, c], "status": "send_to_expert"}, headers=U1)
+    assert r.status_code == 200
+    assert notes() == {a: "keep me", b: "and me", c: ""}
+    r = client.post(f"{url}/bulk", json={"refs": [a, b], "status": "settled", "useSuggestion": True,
+                                         "note": None}, headers=U1)
+    assert r.status_code == 200 and r.json()["skipped"] == []
+    assert notes()[a] == "keep me" and notes()[b] == "and me"
+    # A note in the request replaces the notes; an explicit empty string clears them.
+    client.post(f"{url}/bulk", json={"refs": [a, c], "status": "left", "note": "new"}, headers=U1)
+    assert notes() == {a: "new", b: "and me", c: "new"}
+    client.post(f"{url}/bulk", json={"refs": [a, b], "status": "left", "note": ""}, headers=U1)
+    assert notes() == {a: "", b: "", c: "new"}
+
+
 def test_decisions_change_no_identifier_link_or_flag(client, reviewed):
     """M13: a decision is a record only. Nothing on disk under the harmonize home changes, the
     report, review items, items and flags read the same, and harmonize_flags stays empty."""
