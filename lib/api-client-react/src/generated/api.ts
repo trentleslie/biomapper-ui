@@ -3527,7 +3527,7 @@ export const useSetHarmonizeDecision = <
 };
 
 /**
- * With useSuggestion (status settled, no answer) each item takes its current suggestion as its answer; items with no suggestion are skipped and listed in skipped. Validation is all or nothing.
+ * With useSuggestion (status settled, no answer) each item takes its current suggestion as its answer; items with no suggestion are skipped and listed in skipped. Validation is all or nothing. A missing or null note keeps each item's existing note; an explicit empty string clears it.
  * @summary Set one decision on many review items
  */
 export const getBulkHarmonizeDecisionsUrl = (jobId: string) => {

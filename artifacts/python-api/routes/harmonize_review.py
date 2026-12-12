@@ -297,10 +297,20 @@ async def set_decision(job_id: str, ref: str, body: DecisionRequest,
 async def bulk_decisions(job_id: str, body: BulkDecisionRequest,
                          x_clerk_user_id: str | None = Header(None)) -> dict[str, Any]:
     """One status for many items. With ``useSuggestion`` (settled only), each item takes its
-    current suggestion as the answer; items with no suggestion are skipped and listed."""
+    current suggestion as the answer; items with no suggestion are skipped and listed.
+
+    With no ``note`` (absent or null), each item keeps the note it already has; an explicit
+    empty string clears it."""
     user_id, run = await _review_run(job_id, x_clerk_user_id)
     refs = list(dict.fromkeys(body.refs))
     skipped: list[str] = []
+    existing = ({} if body.note is not None
+                else await database.list_review_decisions(job_id, user_id))
+
+    def note_for(ref: str) -> str | None:
+        if body.note is not None:
+            return body.note
+        return (existing.get(ref) or {}).get("note") or None
     if body.use_suggestion:
         if body.status != "settled" or body.answer:
             raise HTTPException(status_code=400, detail="useSuggestion goes with status settled "
@@ -316,10 +326,10 @@ async def bulk_decisions(job_id: str, body: BulkDecisionRequest,
                 continue
             requested.append({"ref": r, "status": "settled",
                               "answer": current[r]["choice"] if r in current else None,
-                              "note": body.note})
+                              "note": note_for(r)})
     else:
-        requested = [{"ref": r, "status": body.status, "answer": body.answer, "note": body.note}
-                     for r in refs]
+        requested = [{"ref": r, "status": body.status, "answer": body.answer,
+                      "note": note_for(r)} for r in refs]
     rows = await _write(job_id, user_id, run, requested) if requested else []
     return {"jobId": job_id, "decisions": [decision_json(d) for d in rows], "skipped": skipped}
 
