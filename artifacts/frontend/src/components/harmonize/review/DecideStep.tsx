@@ -136,7 +136,9 @@ export function DecideStep({
                   aria-pressed={ws.filter.kind === k}
                   onClick={() => setFilter({ kind: k })}
                   className={cn(
-                    "rounded px-2 py-1 text-xs font-medium",
+                    // The selected look uses a ring, which would replace the global focus mark: restate the focus mark
+                    // after it so the selected segment shows focus too (B-03).
+                    "rounded px-2 py-1 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ph-navy focus-visible:ring-offset-2",
                     ws.filter.kind === k ? "bg-white text-ph-navy shadow-sm ring-1 ring-neutral-200" : "text-neutral-700 hover:bg-white",
                   )}
                 >

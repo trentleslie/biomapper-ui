@@ -324,6 +324,16 @@ test.describe("review assistant (hazel) @app", () => {
     await page.getByRole("navigation", { name: "Assistant review steps" }).getByRole("button", { name: /Decide each item/ }).click();
     await expect(page.getByText("Separate from Flag items.")).toBeVisible();
     await expect(page.getByTestId("queue-item")).toHaveCount(3);
+    // The selected segment shows a focus mark when reached by keyboard (B-03): its ring changes on focus.
+    const allSegment = page.getByRole("button", { name: "All 3" });
+    await expect(allSegment).toHaveAttribute("aria-pressed", "true");
+    const shadow = () => allSegment.evaluate((el) => getComputedStyle(el).boxShadow);
+    const unfocused = await shadow();
+    await page.getByRole("button", { name: "Rows 2" }).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(allSegment).toBeFocused();
+    expect(await shadow()).not.toBe(unfocused);
+    expect(await shadow()).toContain("rgb(17, 54, 130)");
     await page.getByRole("button", { name: "Links 1" }).click();
     await expect(page.getByTestId("queue-item")).toHaveCount(1);
     await expect(page.getByText("3 items flagged for expert review.")).toBeVisible();
