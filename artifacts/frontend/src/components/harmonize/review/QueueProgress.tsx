@@ -27,8 +27,8 @@ export function QueueProgress({ counts, ready }: { counts: QueueCounts; ready: b
               <>
                 <span className="text-3xl font-semibold tabular-nums" data-testid="undecided-count">
                   {counts.undecided.toLocaleString()}
-                </span>
-                <span className="ml-1.5 text-sm text-neutral-500">of {plural(counts.total, "review item")}</span>
+                </span>{" "}
+                <span className="ml-1 text-sm text-neutral-500">of {plural(counts.total, "review item")}</span>
               </>
             ) : (
               <span className="text-sm text-neutral-500">Loading your decisions</span>

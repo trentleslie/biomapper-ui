@@ -137,8 +137,9 @@ function Queue({ run, assistant }: { run: HarmonizeRunStatus; assistant: UseAssi
         noSuggestionsYet={suggestions.isSuccess && suggestions.byRef.size === 0}
       />
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]">
         <QueueList
+          className="order-2 xl:order-1"
           jobId={jobId}
           items={list}
           focusRef={focusRef}
@@ -152,7 +153,7 @@ function Queue({ run, assistant }: { run: HarmonizeRunStatus; assistant: UseAssi
           allDecided={allDecided}
           onSummary={() => setFocus(null)}
         />
-        <div className="min-w-0 space-y-3">
+        <div className="order-1 min-w-0 space-y-3 xl:order-2">
           {last && (
             <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded border border-success-border bg-success-bg px-4 py-2 text-sm text-neutral-900" data-testid="last-action">
               <span className="min-w-0 [overflow-wrap:anywhere]">{last.text}.</span>

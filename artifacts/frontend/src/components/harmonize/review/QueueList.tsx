@@ -18,6 +18,7 @@ import { FILTER_LABEL, filterItems, type QueueFilter, type QueueItem } from "./q
 type Decisions = ReturnType<typeof useReviewDecisions>;
 
 export function QueueList({
+  className,
   jobId,
   items,
   focusRef,
@@ -31,6 +32,7 @@ export function QueueList({
   allDecided,
   onSummary,
 }: {
+  className?: string;
   jobId: string;
   items: QueueItem[];
   focusRef: string | null;
@@ -91,7 +93,7 @@ export function QueueList({
   };
 
   return (
-    <section aria-labelledby="queue-list-title" className="flex min-w-0 flex-col rounded border border-neutral-200 bg-white lg:sticky lg:top-4 lg:max-h-[calc(100vh-6rem)]" data-testid="queue-list">
+    <section aria-labelledby="queue-list-title" className={cn("flex min-w-0 flex-col self-start rounded border border-neutral-200 bg-white xl:sticky xl:top-4 xl:max-h-[calc(100vh-6rem)]", className)} data-testid="queue-list">
       <div className="space-y-2 border-b border-neutral-200 px-4 py-3">
         <div className="flex items-center justify-between gap-2">
           <h2 id="queue-list-title" className="text-sm font-semibold text-neutral-900">
@@ -167,7 +169,7 @@ export function QueueList({
         </p>
       )}
 
-      <ul ref={listRef} className="scroll-visible max-h-[28rem] min-h-0 flex-1 divide-y divide-neutral-100 lg:max-h-none" aria-label="Review items in impact order" onKeyDown={onListKey} data-testid="queue-items">
+      <ul ref={listRef} className="scroll-visible max-h-[28rem] min-h-0 flex-1 divide-y divide-neutral-100 xl:max-h-none" aria-label="Review items in impact order" onKeyDown={onListKey} data-testid="queue-items">
         {shown.length === 0 && <li className="px-4 py-6 text-center text-sm text-neutral-500">No item matches “{FILTER_LABEL[filter]}”.</li>}
         {shown.map((it) => {
           const d = decisions.byRef.get(it.ref);

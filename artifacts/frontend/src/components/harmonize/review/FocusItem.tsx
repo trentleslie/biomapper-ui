@@ -4,7 +4,7 @@
 // All names and model text are plain text nodes (M7). BioMapper's choice, the assistant's suggestion and the
 // researcher's decision are each labelled as whose they are (M6).
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Check, ChevronsRight, Link2, Rows3, Send, Sparkles, Undo2 } from "lucide-react";
 import {
@@ -146,6 +146,9 @@ export function FocusItem({
       const t = e.target as HTMLElement | null;
       if (t && (t.closest("input, textarea, select, [contenteditable='true']") || t.isContentEditable)) return;
       if (t?.closest("[role='dialog']")) return;
+      // Only on this screen: the page itself, the tab panel holding the queue, or a control inside the queue.
+      const root = document.querySelector("[data-testid='assistant-review']");
+      if (t && t !== document.body && !(root && (root.contains(t) || t.contains(root)))) return;
       const k = e.key.toLowerCase();
       let handled = true;
       if (k === "a" && suggestion) void save("settled", suggestion.choice);
@@ -164,13 +167,21 @@ export function FocusItem({
     return () => document.removeEventListener("keydown", onKey);
   });
 
+  // A new item in focus starts at its question: when the card's top is above the view (the researcher had scrolled
+  // down to decide, or picked an item from the list below it), bring it back into view.
+  const cardRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const el = cardRef.current;
+    if (el && el.getBoundingClientRect().top < 0) el.scrollIntoView({ block: "start" });
+  }, []);
+
   const prev = neighbour(items, item.ref, -1);
   const next = neighbour(items, item.ref, 1);
   const nextOpen = decisionsReady ? nextUndecided(items, decisions.byRef, item.ref) : null;
   const reasons = Array.from(new Set([...item.reasons, ...(detail.data?.link?.reviewReasons ?? [])]));
 
   return (
-    <article aria-labelledby="focus-title" className="rounded border border-neutral-200 bg-white" data-testid="focus-item">
+    <article ref={cardRef} aria-labelledby="focus-title" className="rounded border border-neutral-200 bg-white" data-testid="focus-item">
       {/* Where this item sits in the queue */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-5 py-2.5">
         <div className="flex items-center gap-2 text-sm text-neutral-500">
@@ -264,7 +275,7 @@ export function FocusItem({
         {/* The decision: kept in view at the bottom while the evidence scrolls */}
         <section
           aria-labelledby="decide-title"
-          className="sticky bottom-0 z-10 -mx-5 -mb-5 space-y-2.5 border-t-2 border-ph-navy bg-white px-5 py-3 shadow-[0_-4px_12px_rgba(11,21,45,0.08)]"
+          className="-mx-5 -mb-5 space-y-2.5 border-t-2 border-ph-navy bg-white px-5 py-3 xl:sticky xl:bottom-0 xl:z-10 xl:shadow-[0_-4px_12px_rgba(11,21,45,0.08)]"
           data-testid="decide"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -315,7 +326,7 @@ export function FocusItem({
                 ))}
               </div>
             )}
-            <span aria-hidden className="mx-1 hidden h-6 w-px bg-neutral-200 sm:block" />
+            <span aria-hidden className="mx-1 hidden h-6 w-px bg-neutral-200 xl:block" />
             <Button variant="secondary" disabled={busy} onClick={() => save("send_to_expert")}>
               <Send aria-hidden /> Send to an expert
             </Button>
