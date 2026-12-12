@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { ArrowRight } from "lucide-react";
 import { getGetHarmonizeReportQueryKey, useGetHarmonizeReport, type HarmonizeRunStatus } from "@workspace/api-client-react";
@@ -32,6 +33,9 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
     navigate(`${location}?${next.toString()}`, { replace: true });
   };
 
+  const [assistantOpened, setAssistantOpened] = useState(view === "assistant");
+  if (view === "assistant" && !assistantOpened) setAssistantOpened(true);
+
   const reportQuery = useGetHarmonizeReport(run.jobId, {
     query: { queryKey: getGetHarmonizeReportQueryKey(run.jobId), staleTime: Infinity, retry: 1 },
   });
@@ -48,15 +52,18 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
           ))}
         </TabsList>
 
+        {/* Once opened, the assistant review stays mounted (hidden) while another view shows, so a running assistant
+            is not cancelled by switching views. Leaving the stage or the page still cancels it. */}
+        {assistantOpened && (
+          <TabsContent value="assistant" className="mt-4" forceMount hidden={view !== "assistant"}>
+            <AssistantReview run={run} />
+          </TabsContent>
+        )}
         {view === "flags" ? (
           <TabsContent value="flags" className="mt-4">
             <FlagItemsView jobId={run.jobId} kind={run.kind} />
           </TabsContent>
-        ) : view === "assistant" ? (
-          <TabsContent value="assistant" className="mt-4">
-            <AssistantReview run={run} />
-          </TabsContent>
-        ) : reportQuery.isLoading ? (
+        ) : view === "assistant" ? null : reportQuery.isLoading ? (
           <div className="mt-4">
             <LoadingBlock lines={5} label="Loading the report" />
           </div>
