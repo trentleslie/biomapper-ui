@@ -1,7 +1,7 @@
 import { test, expect, type Route } from "@playwright/test";
 import { goto, isolate, type Stub } from "./helpers";
 
-// Team hazel's assistant review (Review stage, "Assistant review" tab), walked against stubbed /api answers:
+// The assistant review (Review stage, "Assistant review" tab), walked against stubbed /api answers:
 // connect with a rejected key then a working one, run the assistant, read a suggestion beside BioMapper's evidence,
 // decide links and rows one by one and in bulk, add a note, clear, download, and reload (the key is gone, the
 // decisions stay). Every name below is invented.
@@ -96,10 +96,13 @@ function reviewStubs() {
   const suggestions = new Map<string, Record<string, unknown>>();
   const decisions = new Map<string, Record<string, unknown>>();
   const runRequests: { key: string | null; body: Record<string, unknown> }[] = [];
+  const bulkRequests: Record<string, unknown>[] = [];
   let flagged = 3;
 
+  // A null note keeps the note the item has (as the bulk route does when the request carries none).
   const decide = (ref: string, status: string, answer: string | null, note: string | null) => {
     const s = suggestions.get(ref);
+    if (note === null) note = (decisions.get(ref)?.note as string | undefined) ?? "";
     decisions.set(ref, {
       ref,
       status,
@@ -121,7 +124,8 @@ function reviewStubs() {
     [`/api/harmonize/runs/${JOB}/suggestions`]: async (route: Route) => route.fulfill({ json: { jobId: JOB, suggestions: [...suggestions.values()] } }),
     [`/api/harmonize/runs/${JOB}/decisions`]: async (route: Route) => route.fulfill({ json: { jobId: JOB, decisions: [...decisions.values()] } }),
     [`/api/harmonize/runs/${JOB}/decisions/bulk`]: async (route: Route) => {
-      const body = route.request().postDataJSON() as { refs: string[]; status: string; useSuggestion?: boolean; answer?: string | null };
+      const body = route.request().postDataJSON() as { refs: string[]; status: string; useSuggestion?: boolean; answer?: string | null; note?: string | null };
+      bulkRequests.push(body);
       const skipped: string[] = [];
       for (const ref of body.refs) {
         const s = suggestions.get(ref);
@@ -129,7 +133,7 @@ function reviewStubs() {
           skipped.push(ref);
           continue;
         }
-        decide(ref, body.status, body.status === "settled" ? (body.useSuggestion ? (s!.choice as string) : body.answer ?? null) : null, null);
+        decide(ref, body.status, body.status === "settled" ? (body.useSuggestion ? (s!.choice as string) : body.answer ?? null) : null, body.note ?? null);
       }
       return route.fulfill({ json: { jobId: JOB, decisions: body.refs.filter((r) => !skipped.includes(r)).map((r) => decisions.get(r)), skipped } });
     },
@@ -189,14 +193,14 @@ function reviewStubs() {
     stubs[`/api/harmonize/runs/${JOB}/review-items/${i.ref}/candidates`] = { ref: i.ref, kind: i.kind, status: "present", engineChoice: i.engineChoice, candidates: CANDIDATES[i.ref] ?? [] };
     stubs[`/api/harmonize/runs/${JOB}/decisions/${i.ref}`] = async (route: Route) => {
       const body = route.request().postDataJSON() as { status: string; answer?: string | null; note?: string | null };
-      decide(i.ref, body.status, body.answer ?? null, body.note ?? null);
+      decide(i.ref, body.status, body.answer ?? null, body.note ?? "");
       return route.fulfill({ json: decisions.get(i.ref) });
     };
   }
-  return { stubs, runRequests, decisions, flaggedTotal: () => flagged };
+  return { stubs, runRequests, bulkRequests, decisions, flaggedTotal: () => flagged };
 }
 
-test.describe("review assistant (hazel) @app", () => {
+test.describe("review assistant @app", () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
       window.setInterval(() => {
@@ -209,7 +213,7 @@ test.describe("review assistant (hazel) @app", () => {
 
   test("connect, a rejected key then a working one, run, decide, download, reload", async ({ page }) => {
     test.setTimeout(90_000);
-    const { stubs, runRequests, decisions } = reviewStubs();
+    const { stubs, runRequests, bulkRequests, decisions } = reviewStubs();
     await isolate(page, stubs);
     await goto(page, `/harmonize/runs/${JOB}/review?view=assistant`);
 
@@ -286,17 +290,40 @@ test.describe("review assistant (hazel) @app", () => {
     await expect(detail.getByRole("heading", { name: "Vitamin B" })).toBeVisible();
     await expect(queue.getByRole("button", { name: /^Item 3:/ })).toBeFocused();
 
-    // Bulk: check all, settle with the suggestions; the row with none is skipped.
+    // Bulk: check all, settle with the suggestions. By default the two already decided are kept and the row with no
+    // suggestion is skipped.
     await page.getByRole("checkbox", { name: "Check all shown" }).check();
-    await page.getByRole("button", { name: "Settle with the suggestions" }).click();
-    await expect(page.getByTestId("bulk-message")).toContainText("1 item had no suggestion and was skipped");
+    const bar = page.getByTestId("bulk-bar");
+    await expect(bar.getByTestId("bulk-decided")).toContainText("2 of the checked items shown already have a decision; they are kept.");
+    await expect(bar.getByTestId("bulk-caution")).toContainText("Suggestions can be wrong");
+    await expect(bar.getByTestId("bulk-caution")).toContainText("You have opened every item this would decide.");
+    await bar.getByRole("button", { name: "Settle checked items with their suggestions" }).click();
+    await expect(page.getByTestId("bulk-message")).toContainText("1 item had no suggestion and was skipped. 2 items already decided were kept.");
+    expect(bulkRequests.at(-1)).toEqual({ refs: ["jref-2"], status: "settled", useSuggestion: true });
+    expect(decisions.get("lref-1")).toMatchObject({ answer: "same", note: "Same node on both sides." });
+    // Opt in to replace the decided ones, behind a confirmation naming the count; the note stays.
+    await bar.getByRole("button", { name: "Replace them too" }).click();
+    await expect(bar.getByTestId("bulk-decided")).toContainText("2 items already decided: their decision will be replaced");
+    await bar.getByRole("button", { name: "Include the 2 decided items" }).click();
+    await bar.getByRole("button", { name: "Settle checked items with their suggestions" }).click();
+    await expect(page.getByTestId("bulk-message")).toContainText("2 items done. 1 item had no suggestion and was skipped.");
+    expect(bulkRequests.at(-1)).toEqual({ refs: ["lref-1", "jref-1", "jref-2"], status: "settled", useSuggestion: true });
+    expect(decisions.get("lref-1")).toMatchObject({ answer: "different", note: "Same node on both sides." });
     await expect(page.getByTestId("undecided-count")).toContainText("1 of 3 items with no decision yet");
-    // Send the rest to an expert, then clear it.
+    // Checked items hidden by a filter are named and left alone.
+    await page.getByRole("button", { name: "Links 1" }).click();
+    await expect(bar.getByTestId("bulk-count")).toContainText("3 items checked, 2 hidden by filters");
+    await bar.getByRole("button", { name: "Uncheck the 2 hidden items" }).click();
+    await expect(bar.getByTestId("bulk-count")).toContainText("1 item checked");
+    await page.getByRole("button", { name: "All 3" }).click();
+    // Send the undecided one to an expert, then clear it after a confirmation.
     await page.getByRole("button", { name: "Uncheck all" }).click();
     await page.getByRole("checkbox", { name: "Check item 3, Vitamin B" }).check();
-    await page.getByRole("button", { name: "Send to an expert" }).first().click();
+    await bar.getByRole("button", { name: "Send checked items to an expert" }).click();
     await expect(page.getByTestId("undecided-count")).toContainText("0 of 3 items with no decision yet");
-    await page.getByRole("button", { name: "Clear decisions" }).click();
+    await bar.getByRole("button", { name: "Clear decisions on checked items" }).click();
+    await expect(bar.getByTestId("bulk-clear-confirm")).toContainText("Clear the 1 decision on the checked items shown?");
+    await bar.getByRole("button", { name: "Clear 1 decision" }).click();
     await expect(page.getByTestId("undecided-count")).toContainText("1 of 3 items with no decision yet");
 
     // Download the reviewed table.
@@ -337,5 +364,80 @@ test.describe("review assistant (hazel) @app", () => {
     await page.getByRole("button", { name: "Links 1" }).click();
     await expect(page.getByTestId("queue-item")).toHaveCount(1);
     await expect(page.getByText("3 items flagged for expert review.")).toBeVisible();
+  });
+
+  test("the queue is one Tab stop, Space checks, Enter opens; a note draft survives switching items", async ({ page }) => {
+    const { stubs } = reviewStubs();
+    await isolate(page, stubs);
+    await goto(page, `/harmonize/runs/${JOB}/review?view=assistant`);
+    await page.getByRole("navigation", { name: "Assistant review steps" }).getByRole("button", { name: /Decide each item/ }).click();
+    const queue = page.getByTestId("review-queue");
+    const first = queue.getByRole("button", { name: /^Item 1:/ });
+    await first.focus();
+    // Space checks the item without opening it; Tab leaves the list in one step.
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("checkbox", { name: "Check item 1, Creatinine | Creatinine" })).toBeChecked();
+    await expect(page.getByTestId("item-detail")).toHaveCount(0);
+    await page.keyboard.press("Tab");
+    await expect(queue.locator(":focus")).toHaveCount(0);
+    // Enter opens the item and puts focus on its heading.
+    await first.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(queue.getByRole("button", { name: /^Item 2:/ })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Fish oil" })).toBeFocused();
+    // An unsaved note is kept per item while moving between items.
+    const detail = page.getByTestId("item-detail");
+    await detail.getByRole("textbox", { name: "Note (saved with your decision)" }).fill("Draft for fish oil");
+    await detail.getByRole("button", { name: "Next item" }).click();
+    await expect(page.getByRole("heading", { name: "Vitamin B" })).toBeFocused();
+    await expect(detail.getByRole("textbox", { name: "Note (saved with your decision)" })).toHaveValue("");
+    await detail.getByRole("button", { name: "Previous item" }).click();
+    await expect(detail.getByRole("textbox", { name: "Note (saved with your decision)" })).toHaveValue("Draft for fish oil");
+    // The certificate state is explained by the shared glossary.
+    await expect(detail.getByTestId("glossary")).toContainText("Certificate state");
+  });
+
+  test("the Review queue view points to the Assistant review tab", async ({ page }) => {
+    const { stubs } = reviewStubs();
+    await isolate(page, stubs);
+    await goto(page, `/harmonize/runs/${JOB}/review?view=queue`);
+    const callout = page.getByTestId("assistant-review-callout");
+    await expect(callout).toContainText("Decide these items with the assistant");
+    await callout.getByRole("link", { name: "Open the Assistant review tab" }).click();
+    await expect(page.getByTestId("assistant-review")).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("view")).toBe("assistant");
+  });
+
+  test("a large run pages the queue, and a bulk write that fails part way offers the rest again", async ({ page }) => {
+    const { stubs } = reviewStubs();
+    const many = Array.from({ length: 520 }, (_, n) => ({ ...ITEMS[1], ref: `jref-m${n}`, label: `Invented row ${n + 1}` }));
+    const saved = new Set<string>();
+    let calls = 0;
+    stubs[`/api/harmonize/runs/${JOB}/review-items`] = { jobId: JOB, total: many.length, counts: { row: many.length }, skippedNoNode: 0, offset: 0, limit: 50, nextOffset: null, items: many };
+    stubs[`/api/harmonize/runs/${JOB}/decisions`] = async (route: Route) =>
+      route.fulfill({ json: { jobId: JOB, decisions: [...saved].map((ref) => ({ ref, status: "left", answer: null, suggestionId: null, matchesSuggestion: null, note: "", decidedAt: "2026-12-06T07:00:00Z" })) } });
+    stubs[`/api/harmonize/runs/${JOB}/decisions/bulk`] = async (route: Route) => {
+      calls += 1;
+      const body = route.request().postDataJSON() as { refs: string[] };
+      // The second request fails once: the first batch of 500 is saved, the last 20 are not.
+      if (calls === 2) return route.fulfill({ status: 500, json: { detail: "Invented server failure." } });
+      for (const r of body.refs) saved.add(r);
+      return route.fulfill({ json: { jobId: JOB, decisions: [], skipped: [] } });
+    };
+    await isolate(page, stubs);
+    await goto(page, `/harmonize/runs/${JOB}/review?view=assistant`);
+    await page.getByRole("navigation", { name: "Assistant review steps" }).getByRole("button", { name: /Decide each item/ }).click();
+    await expect(page.getByTestId("queue-item")).toHaveCount(100);
+    await expect(page.getByTestId("queue-count")).toContainText("520 of 520 shown");
+    await page.getByRole("checkbox", { name: "Check all shown" }).check();
+    await page.getByTestId("bulk-bar").getByRole("button", { name: "Leave checked items" }).click();
+    const message = page.getByTestId("bulk-message");
+    await expect(message).toContainText("Left stopped part way: 500 items were saved, 20 items remain.");
+    await expect(message).toContainText("Invented server failure.");
+    await expect(page.getByTestId("undecided-count")).toContainText("20 of 520 items with no decision yet");
+    await message.getByRole("button", { name: "Retry the 20 remaining items" }).click();
+    await expect(message).toContainText("Left: 20 items done.");
+    await expect(page.getByTestId("undecided-count")).toContainText("0 of 520 items with no decision yet");
   });
 });
