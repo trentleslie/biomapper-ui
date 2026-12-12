@@ -19,12 +19,49 @@ import {
   type ReviewDecisionRequest,
   type ReviewSuggestion,
 } from "@workspace/api-client-react";
+import { errorMessage } from "@/lib/harmonize";
 import { byRef, chunkRefs } from "@/lib/review-decisions";
 
 // Hooks over the review routes (design 8.4). Shared logic: teams use them, they do not change them.
 // Refs and run ids are URL-encoded here, since the generated client puts path parameters in the URL as they are.
 
 const enc = encodeURIComponent;
+
+/**
+ * A batched write (bulk decide or clear) that failed part way: the batches before the failing one are saved. `done`
+ * lists the refs of those batches (for a bulk decide with useSuggestion, `skipped` names those of them that had no
+ * suggestion and so were not decided); `remaining` lists the refs not written, to retry (issue #64).
+ */
+export class BatchWriteError extends Error {
+  readonly done: string[];
+  readonly remaining: string[];
+  readonly skipped: string[];
+  readonly failure: unknown;
+  constructor(done: string[], remaining: string[], failure: unknown, skipped: string[] = []) {
+    super(errorMessage(failure));
+    this.name = "BatchWriteError";
+    this.done = done;
+    this.remaining = remaining;
+    this.skipped = skipped;
+    this.failure = failure;
+  }
+}
+
+/** Send `refs` in request-sized batches, one after another; on a failure, throw a BatchWriteError naming what was written. */
+export async function sendInBatches<T>(refs: readonly string[], send: (part: string[]) => Promise<T>, skippedOf?: (r: T) => string[]): Promise<T[]> {
+  const parts = chunkRefs(refs);
+  const out: T[] = [];
+  const done: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    try {
+      out.push(await send(parts[i]));
+    } catch (err) {
+      throw new BatchWriteError(done, parts.slice(i).flat(), err, skippedOf ? out.flatMap(skippedOf) : []);
+    }
+    done.push(...parts[i]);
+  }
+  return out;
+}
 
 /** The server's provider and model list, the 50-item limit and the message limit. */
 export function useAssistantProviders() {
@@ -97,19 +134,27 @@ export function useReviewDecisions(jobId: string) {
     byRef: byItem,
     /** Set (or replace) the decision on one item. */
     setDecision: (ref: string, data: ReviewDecisionRequest) => setOne.mutateAsync({ jobId: enc(jobId), ref: enc(ref), data }),
-    /** One decision on many items; with useSuggestion, each takes its current suggestion (items without one are skipped). */
-    /** Sends large selections in request-sized batches (the route takes at most 500 refs). */
+    /**
+     * One decision on many items; with useSuggestion, each takes its current suggestion (items without one are
+     * skipped). Sends large selections in request-sized batches (the route takes at most 500 refs); a failure after
+     * the first batch throws a BatchWriteError naming what was saved and what remains.
+     */
     bulkDecide: async (data: ReviewBulkDecisionRequest) => {
-      const parts = [];
-      for (const refs of chunkRefs(data.refs)) parts.push(await bulk.mutateAsync({ jobId: enc(jobId), data: { ...data, refs } }));
+      const parts = await sendInBatches(
+        data.refs,
+        (refs) => bulk.mutateAsync({ jobId: enc(jobId), data: { ...data, refs } }),
+        (p) => p.skipped,
+      );
       return { jobId, decisions: parts.flatMap((p) => p.decisions), skipped: parts.flatMap((p) => p.skipped) };
     },
-    /** Clear the decisions on these items, or every decision of the caller on the run when refs is omitted. */
+    /**
+     * Clear the decisions on these items, or every decision of the caller on the run when refs is omitted. In batches
+     * like bulkDecide, with the same BatchWriteError on a failure part way.
+     */
     clearDecisions: async (refs?: string[]) => {
       if (!refs) return clear.mutateAsync({ jobId: enc(jobId), data: { refs: null } });
-      let last;
-      for (const part of chunkRefs(refs)) last = await clear.mutateAsync({ jobId: enc(jobId), data: { refs: part } });
-      return last;
+      const parts = await sendInBatches(refs, (part) => clear.mutateAsync({ jobId: enc(jobId), data: { refs: part } }));
+      return parts[parts.length - 1];
     },
     writing: setOne.isPending || bulk.isPending || clear.isPending,
     writeError: setOne.error ?? bulk.error ?? clear.error ?? null,
