@@ -97,8 +97,7 @@ export function ReviewTable({
             Review items
           </h2>
           <p className="mt-0.5 text-sm text-neutral-500">
-            What the run could not settle: weak rows, and links that may join different things. A separate list from Flag items. BioMapper's choice is
-            the engine's, a suggestion is the assistant's, a decision is yours.
+            What the run could not settle; a separate list from Flag items. BioMapper's choice is the engine's, a suggestion the assistant's, a decision yours.
           </p>
         </div>
         <DownloadButtons jobId={jobId} />
@@ -182,7 +181,7 @@ function ProgressStrip({
           </p>
           {decisionsLoaded && counts.settled > 0 && (
             <p className="text-xs text-neutral-500" data-testid="agreement">
-              Of {counts.settled} settled: {counts.agrees} took the assistant's suggestion, {counts.differs} differ from it
+              Of {counts.settled} settled: {counts.agrees} took the assistant's suggestion, {counts.differs} {counts.differs === 1 ? "differs" : "differ"} from it
               {counts.settled - counts.agrees - counts.differs > 0 ? `, ${counts.settled - counts.agrees - counts.differs} had none` : ""}.
             </p>
           )}
@@ -241,17 +240,17 @@ function FilterBar({ rows, shown, view, patch, reset }: { rows: Row[]; shown: Ro
   const nRows = rows.filter((r) => r.item.kind === "row").length;
   const nLinks = rows.length - nRows;
   return (
-    <div className="flex flex-wrap items-end gap-x-3 gap-y-2" data-testid="filter-bar">
+    <div className="flex flex-wrap items-end gap-x-2.5 gap-y-2" data-testid="filter-bar">
       <div className="flex flex-col gap-1">
         <Label htmlFor="rt-search">Search</Label>
         <div className="relative">
           <Search aria-hidden size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400" />
-          <Input id="rt-search" className="w-56 pl-8" value={view.search} onChange={(e) => patch({ search: e.target.value })} placeholder="Name, identifier, reason, note" />
+          <Input id="rt-search" className="w-52 pl-8" value={view.search} onChange={(e) => patch({ search: e.target.value })} placeholder="Name, identifier, reason, note" />
         </div>
       </div>
       <div className="flex flex-col gap-1">
         <Label htmlFor="rt-kind">Kind</Label>
-        <select id="rt-kind" className={FIELD_SELECT} value={view.kind} onChange={(e) => patch({ kind: e.target.value as TableView["kind"] })}>
+        <select id="rt-kind" className={cn(FIELD_SELECT, "max-w-[11rem]")} value={view.kind} onChange={(e) => patch({ kind: e.target.value as TableView["kind"] })}>
           <option value="all">Rows and links ({rows.length})</option>
           <option value="row">Rows ({nRows})</option>
           <option value="link">Links ({nLinks})</option>
@@ -259,7 +258,7 @@ function FilterBar({ rows, shown, view, patch, reset }: { rows: Row[]; shown: Ro
       </div>
       <div className="flex flex-col gap-1">
         <Label htmlFor="rt-suggestion">Assistant</Label>
-        <select id="rt-suggestion" className={FIELD_SELECT} value={view.suggestion} onChange={(e) => patch({ suggestion: e.target.value as TableView["suggestion"] })}>
+        <select id="rt-suggestion" className={cn(FIELD_SELECT, "max-w-[11rem]")} value={view.suggestion} onChange={(e) => patch({ suggestion: e.target.value as TableView["suggestion"] })}>
           <option value="all">Any</option>
           <option value="has">Has a suggestion</option>
           <option value="none">No suggestion yet</option>
@@ -268,7 +267,7 @@ function FilterBar({ rows, shown, view, patch, reset }: { rows: Row[]; shown: Ro
       </div>
       <div className="flex flex-col gap-1">
         <Label htmlFor="rt-decision">Your decision</Label>
-        <select id="rt-decision" className={FIELD_SELECT} value={view.decision} onChange={(e) => patch({ decision: e.target.value as DecisionFilter })}>
+        <select id="rt-decision" className={cn(FIELD_SELECT, "max-w-[11rem]")} value={view.decision} onChange={(e) => patch({ decision: e.target.value as DecisionFilter })}>
           <option value="all">Any</option>
           <option value="none">No decision</option>
           <option value="decided">Any decision</option>
@@ -281,7 +280,7 @@ function FilterBar({ rows, shown, view, patch, reset }: { rows: Row[]; shown: Ro
       </div>
       <div className="flex flex-col gap-1">
         <Label htmlFor="rt-reason">Why under review</Label>
-        <select id="rt-reason" className={FIELD_SELECT} value={view.reason} onChange={(e) => patch({ reason: e.target.value })}>
+        <select id="rt-reason" className={cn(FIELD_SELECT, "max-w-[11rem]")} value={view.reason} onChange={(e) => patch({ reason: e.target.value })}>
           <option value="all">Any reason</option>
           {reasons.map((r) => (
             <option key={r} value={r}>
@@ -438,9 +437,8 @@ function BulkBar({
         <Button size="sm" variant="ghost" disabled={chosen.length === 0} onClick={() => setChecked([])}>
           Uncheck all
         </Button>
-        <span aria-hidden className="mx-1 h-5 w-px bg-neutral-300" />
         <Button size="sm" disabled={disabled} onClick={() => void run({ type: "suggestion" })} title={chosen.length ? `${withSuggestion} of ${chosen.length} have a suggestion` : undefined}>
-          Settle with the assistant's suggestion{chosen.length ? ` (${withSuggestion})` : ""}
+          Settle with their suggestions{chosen.length ? ` (${withSuggestion})` : ""}
         </Button>
         <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void run({ type: "status", status: "send_to_expert" })}>
           Send to an expert
@@ -669,8 +667,7 @@ function Table({
                       <Untrusted value={item.label} />
                     </p>
                     <p className="text-xs text-neutral-500 [overflow-wrap:break-word]">
-                      <span className="text-neutral-700">{item.reasons.length ? item.reasons.map(reasonWords).join(", ") : "Reason not given"}</span>
-                      {item.cohorts.length > 0 && <> · {item.cohorts.join(", ")}</>}
+                      {item.reasons.length ? item.reasons.map(reasonWords).join(", ") : "Reason not given"}
                     </p>
                   </td>
                   <td className="max-w-[10rem] px-2 py-2">

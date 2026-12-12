@@ -3,7 +3,12 @@
 // decision with a note. Three boxes, three owners, never mixed (M6). All names are plain text (M7).
 
 import { useState, type ReactNode } from "react";
-import type { ReviewDecisionStatus } from "@workspace/api-client-react";
+import {
+  getGetHarmonizeReviewItemQueryKey,
+  useGetHarmonizeReviewItem,
+  type HarmonizeSideDetail,
+  type ReviewDecisionStatus,
+} from "@workspace/api-client-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -107,6 +112,7 @@ export function ItemDetail({ jobId, row, decisions }: { jobId: string; row: Row;
             <Mono className="text-neutral-500">{item.ref}</Mono>
           </Fact>
         </div>
+        <ItemEvidence jobId={jobId} refId={item.ref} isRow={isRow} />
         {isRow && (
           <div className="space-y-1">
             <p className="text-xs text-neutral-500">Candidates the run stored (at most 10)</p>
@@ -266,3 +272,73 @@ export function ItemDetail({ jobId, row, decisions }: { jobId: string; row: Row;
   );
 }
 
+
+const enc = encodeURIComponent;
+
+/** The item in full from the run: a link's question and both sides, or a row's certificate and source rows. */
+function ItemEvidence({ jobId, refId, isRow }: { jobId: string; refId: string; isRow: boolean }) {
+  const q = useGetHarmonizeReviewItem(enc(jobId), enc(refId), {
+    query: { queryKey: getGetHarmonizeReviewItemQueryKey(enc(jobId), enc(refId)), staleTime: Infinity, retry: 1 },
+  });
+  if (q.isLoading) return <LoadingBlock lines={2} label="Loading the item's evidence" />;
+  if (q.isError || !q.data) {
+    return (
+      <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">
+        The item's evidence did not load: {errorMessage(q.error)}
+      </p>
+    );
+  }
+  if (isRow) {
+    const row = q.data.row;
+    if (!row) return null;
+    return (
+      <div className="space-y-1" data-testid="row-evidence">
+        {row.certificateState && (
+          <Fact label="Certificate (BioMapper's)">
+            <Mono>{row.certificateState}</Mono>
+          </Fact>
+        )}
+        {row.rows && row.rows.length > 0 && <SourceRows rows={row.rows} />}
+      </div>
+    );
+  }
+  const link = q.data.link;
+  if (!link) return null;
+  return (
+    <div className="space-y-2" data-testid="link-evidence">
+      {link.question && <p className="text-sm text-neutral-700">{link.question}</p>}
+      {link.bases && link.bases.length > 0 && <Fact label="Linked by">{link.bases.map(reasonWords).join(", ")}</Fact>}
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Side title="Side A" side={link.a} />
+        <Side title="Side B" side={link.b} />
+      </div>
+    </div>
+  );
+}
+
+function Side({ title, side }: { title: string; side: HarmonizeSideDetail | undefined }) {
+  if (!side) return null;
+  const certs = Object.entries(side.certificateStates ?? {});
+  return (
+    <div className="min-w-0 rounded border border-neutral-200 p-2">
+      <p className="text-xs font-medium text-neutral-500">{title}</p>
+      <p className="[overflow-wrap:anywhere]">
+        <Mono>{side.node || "No node"}</Mono> <Untrusted value={side.nodeName} empty="" />
+      </p>
+      {certs.length > 0 && <p className="text-xs text-neutral-500">Certificate: {certs.map(([k, v]) => `${reasonWords(k)} ${v}`).join(", ")}</p>}
+      {side.rows && side.rows.length > 0 && <SourceRows rows={side.rows} />}
+    </div>
+  );
+}
+
+function SourceRows({ rows }: { rows: { cohort: string; key: string; name: string }[] }) {
+  return (
+    <ul className="scroll-visible max-h-28 text-xs text-neutral-700" aria-label="Source rows">
+      {rows.map((r, i) => (
+        <li key={`${r.cohort}-${r.key}-${i}`} className="[overflow-wrap:anywhere]">
+          {r.cohort} · <Mono>{r.key}</Mono> · <Untrusted value={r.name} />
+        </li>
+      ))}
+    </ul>
+  );
+}

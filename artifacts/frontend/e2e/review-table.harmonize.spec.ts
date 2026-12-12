@@ -230,7 +230,7 @@ test.describe("assistant review table @app", () => {
     await expect(page.getByTestId("checked-count")).toHaveText("2 items checked");
     // The assistant's scope follows the checked rows.
     await expect(page.getByLabel("Run on")).toContainText("Follow the table: the 2 checked rows");
-    await page.getByRole("button", { name: /^Settle with the assistant's suggestion/ }).click();
+    await page.getByRole("button", { name: /^Settle with their suggestions/ }).click();
     await expect(page.getByTestId("bulk-result")).toHaveText("Settled with the assistant's suggestion: 1 item; 1 item had no suggestion and was skipped.");
     await expect(page.getByTestId("undecided-count")).toHaveText("3 items with no decision");
     await expect(rows.nth(0).getByTestId("decision-cell")).toContainText("Settled: Same thing");
