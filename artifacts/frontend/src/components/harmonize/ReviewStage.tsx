@@ -3,6 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { getGetHarmonizeReportQueryKey, useGetHarmonizeReport, type HarmonizeRunStatus } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useAssistantRun } from "@/hooks/use-assistant-run";
 import { errorMessage, plural, type Json } from "@/lib/harmonize";
 import { ErrorPanel, LoadingBlock } from "./common";
 import { FlagItemsView } from "./FlagItems";
@@ -32,6 +33,10 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
     navigate(`${location}?${next.toString()}`, { replace: true });
   };
 
+  // The assistant run lives at the stage, not the tab, so switching views does not stop it. Leaving the stage or
+  // closing the page closes its stream, which cancels it (design 8.1); its recorded suggestions stay.
+  const assistant = useAssistantRun(run.jobId);
+
   const reportQuery = useGetHarmonizeReport(run.jobId, {
     query: { queryKey: getGetHarmonizeReportQueryKey(run.jobId), staleTime: Infinity, retry: 1 },
   });
@@ -44,6 +49,12 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
           {VIEWS.map((v) => (
             <TabsTrigger key={v.id} value={v.id}>
               {v.label}
+              {v.id === "assistant" && assistant.active && (
+                <span className="ml-1.5 inline-flex items-center gap-1 text-xs font-normal text-info" data-testid="assistant-tab-working">
+                  <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-info motion-reduce:animate-none" />
+                  working
+                </span>
+              )}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -54,7 +65,7 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
           </TabsContent>
         ) : view === "assistant" ? (
           <TabsContent value="assistant" className="mt-4">
-            <AssistantReview run={run} />
+            <AssistantReview run={run} assistant={assistant} />
           </TabsContent>
         ) : reportQuery.isLoading ? (
           <div className="mt-4">
