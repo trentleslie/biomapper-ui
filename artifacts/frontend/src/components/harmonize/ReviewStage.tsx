@@ -2,9 +2,10 @@ import { Link, useLocation, useSearch } from "wouter";
 import { ArrowRight } from "lucide-react";
 import { getGetHarmonizeReportQueryKey, useGetHarmonizeReport, type HarmonizeRunStatus } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
+import { useAssistantRun } from "@/hooks/use-assistant-run";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage, plural, type Json } from "@/lib/harmonize";
-import { ErrorPanel, LoadingBlock } from "./common";
+import { ErrorPanel, LoadingBlock, Note } from "./common";
 import { FlagItemsView } from "./FlagItems";
 import { ArmResultsView, ReviewQueueView, SummaryView } from "./ReviewSummary";
 import { AssistantReview } from "./review/AssistantReview";
@@ -36,9 +37,29 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
     query: { queryKey: getGetHarmonizeReportQueryKey(run.jobId), staleTime: Infinity, retry: 1 },
   });
   const report = reportQuery.data as unknown as Json | undefined;
+  // The assistant run lives at the stage, not in its tab: switching between the Review views keeps it going.
+  // Leaving the Review stage closes its stream, which stops the run (suggestions it recorded are kept).
+  const assistant = useAssistantRun(run.jobId);
 
   return (
     <div className="space-y-6">
+      {assistant.active && view !== "assistant" && (
+        <Note
+          tone="info"
+          title="The assistant is working"
+          testId="assistant-running-elsewhere"
+          action={
+            <Button size="sm" variant="secondary" onClick={() => setView("assistant")}>
+              Back to the assistant review
+            </Button>
+          }
+        >
+          {assistant.progress
+            ? `${assistant.progress.handled} of ${assistant.progress.listed} listed items have a suggestion so far.`
+            : "It is starting."}{" "}
+          Leaving the Review stage stops it.
+        </Note>
+      )}
       <Tabs value={view} onValueChange={setView}>
         <TabsList aria-label="Review views" className="h-auto flex-wrap justify-start">
           {VIEWS.map((v) => (
@@ -54,7 +75,7 @@ export function ReviewStage({ run, flaggedTotal }: { run: HarmonizeRunStatus; fl
           </TabsContent>
         ) : view === "assistant" ? (
           <TabsContent value="assistant" className="mt-4">
-            <AssistantReview run={run} />
+            <AssistantReview run={run} assistant={assistant} />
           </TabsContent>
         ) : reportQuery.isLoading ? (
           <div className="mt-4">
